@@ -513,104 +513,114 @@ and career planning across HEC, BISE, NAVTTC, and TEVTA frameworks in Pakistan.
                   />
                 </div>
               ) : (
-                /* AUTHENTIC PAKISTANI CERTIFICATE / CV RENDERER WITH VISUAL OVERLAY ANNOTATIONS */
+                /* CONTENT-ACCURATE DOCUMENT SUMMARY & EXTRACTED CONTENT VIEWER */
                 <div
-                  className="w-full max-w-3xl bg-white p-6 md:p-10 rounded-2xl shadow-xl border-4 border-double border-emerald-900/60 relative overflow-hidden transition-transform duration-200"
+                  className="w-full max-w-3xl bg-white p-6 md:p-8 rounded-2xl shadow-md border border-gray-200 relative overflow-hidden transition-transform duration-200 space-y-5"
                   style={{ transform: `scale(${zoomLevel / 100})`, transformOrigin: "top center" }}
                 >
-                  {/* Watermark Seal Background */}
-                  <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-[0.035] select-none">
-                    <div className="w-96 h-96 rounded-full border-8 border-emerald-950 flex items-center justify-center text-center p-8 font-serif font-black text-4xl">
-                      GOVERNMENT OF PAKISTAN • VERIFIED CREDENTIAL • NAVTTC • HEC • BISE
+                  {/* Top Document Header */}
+                  <div className="space-y-1.5 border-b border-gray-200 pb-4">
+                    <div className="text-xs font-bold uppercase tracking-wider text-emerald-800 flex items-center gap-1.5">
+                      <FileText className="w-4 h-4 text-emerald-700" />
+                      <span>Uploaded Document Content View ({doc.type.toUpperCase()})</span>
                     </div>
-                  </div>
-
-                  {/* Top Certificate Header */}
-                  <div className="text-center space-y-2 border-b-2 border-emerald-900/40 pb-5 relative z-10">
-                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-300 text-emerald-950 text-xs font-black tracking-widest uppercase">
-                      <ShieldCheck className="w-4 h-4 text-emerald-700" />
-                      <span>OFFICIAL ACADEMIC CREDENTIAL PREVIEW</span>
-                    </div>
-
-                    <h2 className="text-xl md:text-2xl font-serif font-black text-gray-900 tracking-wide uppercase">
-                      {doc.issuer}
+                    <h2 className="text-xl md:text-2xl font-black text-gray-900">
+                      {doc.detectedTitle}
                     </h2>
-                    <p className="text-xs font-serif font-bold text-gray-600 tracking-wider uppercase">
-                      ISLAMIC REPUBLIC OF PAKISTAN • VERIFIED RECORD
+                    <p className="text-xs text-gray-600 font-medium">
+                      File: {doc.name} ({doc.size}) | Issuer: {doc.issuer || "Not listed in document"}
+                      {doc.year ? ` | Year: ${doc.year}` : ""}
                     </p>
                   </div>
 
-                  {/* Certificate Body */}
-                  <div className="py-6 space-y-5 text-gray-800 relative z-10 font-serif">
-                    <div className="text-center">
-                      <p className="text-xs uppercase tracking-widest text-gray-500 font-sans font-bold">
-                        This is to certify that candidate records indicate completion of
-                      </p>
-                      <h3 className="text-lg md:text-xl font-bold text-emerald-950 mt-1 font-sans">
-                        {doc.detectedTitle}
-                      </h3>
-                      <div className="inline-block mt-2 px-3 py-1 rounded-lg bg-emerald-100 text-emerald-900 font-sans font-bold text-xs">
-                        Stage: {doc.detectedStage.toUpperCase()} • Session: {doc.year}
-                      </div>
+                  {/* Extracted Key Facts (Strictly From Document) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 rounded-xl bg-gray-50 border border-gray-200 text-xs">
+                    <div>
+                      <span className="text-gray-500 block text-[10px] uppercase font-bold">
+                        Roll / Registration No
+                      </span>
+                      <span className="font-mono font-bold text-gray-900 text-sm">
+                        {doc.rollOrRegNo || "Not listed in file"}
+                      </span>
                     </div>
 
-                    {/* Metadata Box with Inline Verified Badge */}
-                    <div className="grid grid-cols-2 md:grid-cols-3 gap-3 p-4 rounded-xl bg-gray-50 border border-gray-200 font-sans text-xs relative">
-                      <div>
-                        <span className="text-gray-500 block text-[10px] uppercase font-bold">
-                          Roll / Registration No
-                        </span>
-                        <span className="font-mono font-black text-gray-900 text-sm">
-                          {doc.rollOrRegNo || `PK-${doc.id.slice(-6).toUpperCase()}`}
-                        </span>
-                      </div>
-
-                      <div>
-                        <span className="text-gray-500 block text-[10px] uppercase font-bold">
-                          Verified Grade / Marks
-                        </span>
-                        <span className="font-black text-emerald-900 text-sm">
-                          {doc.gradeOrMarks || "Grade A (First Division)"}
-                        </span>
-                      </div>
-
-                      <div className="col-span-2 md:col-span-1">
-                        <span className="text-gray-500 block text-[10px] uppercase font-bold">
-                          AI Verification Confidence
-                        </span>
-                        <span className="font-black text-emerald-800 text-sm flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>{confidence}% High Accuracy</span>
-                        </span>
-                      </div>
+                    <div>
+                      <span className="text-gray-500 block text-[10px] uppercase font-bold">
+                        Grade / Marks / CGPA
+                      </span>
+                      <span className="font-bold text-emerald-900 text-sm">
+                        {doc.gradeOrMarks || "Not listed in file"}
+                      </span>
                     </div>
 
-                    {/* Subjects Table if available */}
-                    {doc.detectedSubjects && doc.detectedSubjects.length > 0 && (
-                      <div className="space-y-1.5 font-sans">
-                        <h5 className="text-xs font-bold text-gray-700 uppercase tracking-wider">
-                          Recognized Subjects / Modules:
-                        </h5>
-                        <div className="flex flex-wrap gap-1.5">
-                          {doc.detectedSubjects.map((sub, sIdx) => (
-                            <span
-                              key={sIdx}
-                              className="px-2.5 py-1 rounded-lg bg-gray-100 text-gray-800 text-xs font-medium border border-gray-200"
-                            >
-                              ✓ {sub}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Highlights */}
-                    <div className="p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200/80 font-sans text-xs text-gray-700 leading-relaxed">
-                      <strong className="text-emerald-950 font-bold block mb-1">
-                        Academic Assessment & Highlights:
-                      </strong>
-                      {doc.detectedHighlights}
+                    <div>
+                      <span className="text-gray-500 block text-[10px] uppercase font-bold">
+                        Stage & Extraction Quality
+                      </span>
+                      <span className="font-bold text-emerald-800 text-sm flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>{doc.detectedStage.toUpperCase()} ({confidence}%)</span>
+                      </span>
                     </div>
+                  </div>
+
+                  {/* Extracted Raw Text Content Preview */}
+                  {doc.rawTextPreview && (
+                    <div className="space-y-1.5">
+                      <h5 className="text-xs font-bold text-gray-700 uppercase tracking-wider">
+                        Content Read From Uploaded File:
+                      </h5>
+                      <div className="p-4 rounded-xl bg-gray-50 border border-gray-200 text-xs text-gray-800 leading-relaxed whitespace-pre-wrap max-h-60 overflow-y-auto font-sans">
+                        {doc.rawTextPreview}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Previous Courses & Certifications Found in File */}
+                  {doc.previousCourses && doc.previousCourses.length > 0 && (
+                    <div className="space-y-1.5">
+                      <h5 className="text-xs font-bold text-gray-700 uppercase tracking-wider">
+                        Courses & Certifications Mentioned in File:
+                      </h5>
+                      <div className="flex flex-wrap gap-1.5">
+                        {doc.previousCourses.map((course, cIdx) => (
+                          <span
+                            key={cIdx}
+                            className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-950 text-xs font-semibold border border-amber-200"
+                          >
+                            {course}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Subjects Table if available */}
+                  {doc.detectedSubjects && doc.detectedSubjects.length > 0 && (
+                    <div className="space-y-1.5">
+                      <h5 className="text-xs font-bold text-gray-700 uppercase tracking-wider">
+                        Subjects / Modules Listed in File:
+                      </h5>
+                      <div className="flex flex-wrap gap-1.5">
+                        {doc.detectedSubjects.map((sub, sIdx) => (
+                          <span
+                            key={sIdx}
+                            className="px-2.5 py-1 rounded-lg bg-gray-100 text-gray-800 text-xs font-medium border border-gray-200"
+                          >
+                            {sub}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Highlights */}
+                  <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200 text-xs text-gray-700 leading-relaxed">
+                    <strong className="text-emerald-950 font-bold block mb-1">
+                      Factual Summary:
+                    </strong>
+                    {doc.detectedHighlights}
+                  </div>
 
                     {/* ANNOTATIONS OVERLAY PIN CARDS (Visual on Certificate) */}
                     {annotations.length > 0 && (
@@ -654,29 +664,10 @@ and career planning across HEC, BISE, NAVTTC, and TEVTA frameworks in Pakistan.
                       </div>
                     )}
 
-                    {/* Certificate Footer Stamp & Signatures */}
-                    <div className="pt-6 border-t border-gray-300 flex items-center justify-between font-sans text-xs">
-                      <div className="space-y-1 text-center">
-                        <div className="w-32 border-b border-gray-400 mx-auto" />
-                        <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">
-                          Verified Controller of Examinations
-                        </span>
-                      </div>
-
-                      {/* Official Stamp Hologram / Seal */}
-                      <div className="w-20 h-20 rounded-full border-2 border-dashed border-emerald-800 flex flex-col items-center justify-center text-center p-1 bg-emerald-50 text-[9px] font-black text-emerald-950 rotate-[-8deg] shadow-xs">
-                        <ShieldCheck className="w-5 h-5 text-emerald-800 mx-auto" />
-                        <span>NAVTTC / BISE</span>
-                        <span>OFFICIAL STAMP</span>
-                      </div>
-
-                      <div className="space-y-1 text-center">
-                        <div className="w-32 border-b border-gray-400 mx-auto" />
-                        <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">
-                          Academic Registrar / Institute Head
-                        </span>
-                      </div>
-                    </div>
+                  {/* Clean Content Footer */}
+                  <div className="pt-4 border-t border-gray-200 flex items-center justify-between text-xs text-gray-500">
+                    <span>Source file: {doc.name}</span>
+                    <span>Extracted directly from uploaded document content</span>
                   </div>
                 </div>
               )}
@@ -954,13 +945,13 @@ and career planning across HEC, BISE, NAVTTC, and TEVTA frameworks in Pakistan.
                     <div>
                       <span className="text-gray-500 font-bold block text-[11px]">Roll / Registration Number:</span>
                       <span className="font-mono font-bold text-gray-900">
-                        {doc.rollOrRegNo || "Verified Academic Serial"}
+                        {doc.rollOrRegNo || "Not listed in document"}
                       </span>
                     </div>
                     <div>
-                      <span className="text-gray-500 font-bold block text-[11px]">Obtained Marks / Division:</span>
+                      <span className="text-gray-500 font-bold block text-[11px]">Obtained Marks / Division / CGPA:</span>
                       <span className="font-extrabold text-emerald-800">
-                        {doc.gradeOrMarks || "Grade A (First Division)"}
+                        {doc.gradeOrMarks || "Not listed in document"}
                       </span>
                     </div>
                     <div>
@@ -970,6 +961,25 @@ and career planning across HEC, BISE, NAVTTC, and TEVTA frameworks in Pakistan.
                   </div>
                 </div>
               </div>
+
+              {doc.previousCourses && doc.previousCourses.length > 0 && (
+                <div className="p-5 rounded-2xl bg-white border border-gray-200 shadow-xs space-y-3">
+                  <h4 className="font-black text-sm text-gray-900 flex items-center gap-2">
+                    <Award className="w-4 h-4 text-amber-700" />
+                    <span>Previous Courses & Certifications Found in This Document:</span>
+                  </h4>
+                  <div className="flex flex-wrap gap-2">
+                    {doc.previousCourses.map((course, cIdx) => (
+                      <span
+                        key={cIdx}
+                        className="px-3 py-1.5 rounded-xl bg-amber-50 text-amber-950 font-bold text-xs border border-amber-200"
+                      >
+                        {course}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Verified Skills */}
               <div className="p-5 rounded-2xl bg-white border border-gray-200 shadow-xs space-y-3">

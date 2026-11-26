@@ -1,593 +1,1078 @@
 import express from "express";
-import http from "http";
-import { GoogleGenAI } from "@google/genai";
-import path from "path";
-import fs from "fs";
+import { createServer as createViteServer } from "vite";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import mammoth from "mammoth";
 import dotenv from "dotenv";
+import path from "path";
 import { fileURLToPath } from "url";
 
 dotenv.config();
 
-process.on("unhandledRejection", (reason) => {
-  console.warn("Server unhandled rejection:", reason);
-});
-
-process.on("uncaughtException", (err) => {
-  console.error("Server uncaught exception:", err);
-});
-
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const app = express();
+const PORT = Number(process.env.PORT) || 3000;
 
-// Support --port arg from npm run dev or process.env.PORT
-const portArgIndex = process.argv.indexOf("--port");
-const argPort = portArgIndex !== -1 ? Number(process.argv[portArgIndex + 1]) : NaN;
-const PORT = !isNaN(argPort) && argPort > 0 ? argPort : (Number(process.env.PORT) || 3000);
-
-// Add basic healthcheck endpoint
-app.get(["/health", "/api/health"], (_req, res) => {
-  res.status(200).json({ status: "ok" });
-});
-
-app.use(express.json({ limit: "35mb" }));
-app.use(express.urlencoded({ extended: true, limit: "35mb" }));
-
-// Initialize Gemini Client
-const apiKey = process.env.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY;
-let ai: GoogleGenAI | null = null;
-if (apiKey) {
-  try {
-    ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          "User-Agent": "aistudio-build",
-        },
+function getAIClient(apiVersion: "v1beta" | "v1" = "v1beta"): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
       },
-    });
-    console.log("✓ Google GenAI Client initialized successfully with Gemini 3.8 Flash");
-  } catch (e) {
-    console.warn("Could not initialize Google GenAI:", e);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 1. AI COUNSELOR CHAT ROUTE (Dynamic, Context-Aware, Friendly & Personalized)
-// ---------------------------------------------------------------------------
-app.post(["/api/chat", "/chat"], async (req, res) => {
-  try {
-    const {
-      message,
-      language = "en",
-      studentProfile = {},
-      documents = [],
-      conversationHistory = []
-    } = req.body;
-
-    if (!message || typeof message !== "string") {
-      return res.status(400).json({ error: "Message is required" });
-    }
-
-    if (!ai) {
-      return res.status(503).json({
-        fallback: true,
-        message: "Gemini API key is not configured on server. Using dynamic local counselor engine."
-      });
-    }
-
-    const portfolioInfo = studentProfile.portfolioLinks
-      ? `• LinkedIn: ${studentProfile.portfolioLinks.linkedinUrl || "None"} • GitHub: ${studentProfile.portfolioLinks.githubUrl || "None"} • Portfolio: ${studentProfile.portfolioLinks.portfolioWebsiteUrl || "None"}`
-      : "None provided";
-
-    // Build rich context for Gemini
-    const profileSummary = `
-Student Academic Profile & Background:
-- Educational Stage / Status: ${studentProfile.stage || "Ongoing Degree / Student"}
-- Stream / Program: ${studentProfile.stream || "General / Arts / Humanities / BS / BA"}
-- Current Ongoing Degree / Background: ${studentProfile.currentEducation || studentProfile.stream || "Enrolled student (e.g., BA English / Intermediate / BS)"}
-- Strong Subjects: ${(studentProfile.strongSubjects || []).join(", ") || "General"}
-- Subjects to Avoid: ${(studentProfile.avoidSubjects || []).join(", ") || "None"}
-- Demonstrated Hobbies & Leisure Interests: ${(studentProfile.hobbies || []).join(", ") || "None specified"}
-- Target Location / City: ${studentProfile.city || "Pakistan"}
-- Portfolio & Social Links: ${portfolioInfo}
-- Current Uploaded Credentials & Portfolio: ${
-      documents.length > 0
-        ? documents
-            .map(
-              (d: any) =>
-                `• ${d.detectedTitle || d.name} (Issued by: ${d.issuer || "Board/Uni"}, Year: ${d.year || "2024"}, Grade: ${d.gradeOrMarks || "Passed"}, Skills: ${(d.skills || []).join(", ")})`
-            )
-            .join("\n")
-        : "No credentials uploaded yet"
-    }
-- Top Recommended Path: ${studentProfile.topChoiceName || "High-Income Skill Enhancement Track"}
-`;
-
-    const systemInstruction = `You are "Careerly AI", a focused, high-precision, personal educational and career guidance mentor for Pakistani students and young professionals.
-
-CRITICAL INSTRUCTIONS & FORMATTING RULES:
-1. STRICTLY CONCISE & TO-THE-POINT (NO ESSAYS / NO LONG PARAGRAPHS):
-   - Never write long, winding essays or generic filler paragraphs.
-   - Limit total response length to 100 - 150 words maximum.
-   - Use crisp, high-impact bullet points and short 1-2 sentence insights.
-   - Immediately answer the exact question asked. No fluffy introductory or concluding generic pleasantries.
-
-2. SUPPORT ONGOING DEGREES & WORKING STUDENTS (DO NOT SUGGEST UNNECESSARY DEGREES):
-   - If a student is ALREADY enrolled in a degree (e.g., BA English, BS, FA, etc.) or currently doing an internship/job: DO NOT suggest they abandon it or start another 4-year degree from scratch!
-   - Instead, recommend targeted, high-ROI skill enhancement courses, micro-credentials (NAVTTC, DigiSkills, Coursera, Google certifications), and lucrative career pathways (e.g., for BA English: SEO Content Strategy, Copywriting, Technical Writing, Digital Marketing, Corporate Communications, UX Writing, Freelance Upwork/Fiverr consulting) to help them upskill and earn more immediately.
-
-3. GROUNDED IN THEIR DOCUMENTS, CERTIFICATES & PORTFOLIO:
-   - Actively reference their uploaded credentials, marks, certificates, and LinkedIn/GitHub links if available.
-   - Connect their personal hobbies and interests directly to practical earning pathways.
-
-4. LANGUAGE & TONE:
-   - Match the student's language: If Roman Urdu, respond in crisp, natural Roman Urdu. If Urdu script (اردو), respond in brief Urdu. If English, respond in clear professional English.
-   - Advisory notice: realistic Pakistani market guidance (HEC, NAVTTC, TEVTA); no false guaranteed salary claims.`;
-
-    const contents: any[] = [];
-
-    // Append brief recent history if available
-    if (Array.isArray(conversationHistory)) {
-      conversationHistory.slice(-4).forEach((msg: any) => {
-        if (msg.role === "user" || msg.role === "assistant") {
-          contents.push({
-            role: msg.role === "assistant" ? "model" : "user",
-            parts: [{ text: msg.content }]
-          });
-        }
-      });
-    }
-
-    // Add current query with profile context
-    contents.push({
-      role: "user",
-      parts: [
-        {
-          text: `Student Academic Profile & Context:\n${profileSummary}\n\nStudent's Query:\n"${message}"\n\nPlease answer concisely in bullet points (under 120 words), directly addressing the query without long essays.`
-        }
-      ]
-    });
-
-    let replyText = "";
-    const candidateModels = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"];
-    let lastError: any = null;
-
-    for (const modelName of candidateModels) {
-      try {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents,
-          config: {
-            systemInstruction,
-            temperature: 0.75,
-          }
-        });
-        if (response.text && response.text.trim().length > 15) {
-          replyText = response.text.trim();
-          break;
-        }
-      } catch (err: any) {
-        lastError = err;
-        console.warn(`Model ${modelName} failed or unavailable, trying next:`, err?.message?.slice(0, 80));
-      }
-    }
-
-    if (!replyText) {
-      throw lastError || new Error("No response generated from available models");
-    }
-
-    return res.json({ reply: replyText });
-  } catch (error: any) {
-    console.error("Gemini Chat generation failed:", error?.message || error);
-    return res.status(500).json({
-      fallback: true,
-      error: error?.message || "AI generation failed. Fallback to client counselor."
-    });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 1b. NEURAL TEXT-TO-SPEECH (TTS) ROUTE (Gemini 3.8 Flash Lite TTS)
-// ---------------------------------------------------------------------------
-app.post(["/api/tts", "/tts"], async (req, res) => {
-  try {
-    const { text, voice = "Kore" } = req.body;
-    if (!text || typeof text !== "string") {
-      return res.status(400).json({ error: "Text is required for TTS" });
-    }
-
-    if (!ai) {
-      return res.status(503).json({ fallback: true, error: "Gemini AI not initialized on server" });
-    }
-
-    // Clean text: strip markdown characters that interfere with speech
-    const cleanText = text
-      .replace(/[*#_~`>]/g, "")
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/[•👉🛠️💼🚫📅👨‍👩‍👦💡📌⚡🇵🇰✓🎯🔍🏛️📊🌐]/g, "")
-      .slice(0, 1200)
-      .trim();
-
-    if (!cleanText) {
-      return res.status(400).json({ error: "No speakable text provided" });
-    }
-
-    const ttsResponse = await ai.models.generateContent({
-      model: "gemini-3.8-flash-lite-tts",
-      contents: [
-        {
-          role: "user",
-          parts: [
-            {
-              text: cleanText,
-              speechMetadata: {
-                style: "Warm, empathetic, articulate personal career counselor voice",
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseModalities: ["AUDIO"],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: voice || "Kore" },
-          },
-        },
-      },
-    });
-
-    const base64Audio = ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-    if (!base64Audio) {
-      return res.status(500).json({ fallback: true, error: "No audio generated from model" });
-    }
-
-    return res.json({
-      audio: base64Audio,
-      mimeType: "audio/wav",
-    });
-  } catch (err: any) {
-    console.warn("Server TTS generation failed:", err?.message || err);
-    return res.status(500).json({ fallback: true, error: err?.message || "TTS generation failed" });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 2. DOCUMENT AI EXTRACTION & CONFIDENCE SCORING ROUTE
-// ---------------------------------------------------------------------------
-app.post(["/api/analyze-document", "/analyze-document"], async (req, res) => {
-  try {
-    const { fileName, fileType, textSnippet, base64Data } = req.body;
-
-    if (!fileName) {
-      return res.status(400).json({ error: "fileName is required" });
-    }
-
-    if (!ai) {
-      return res.status(503).json({
-        fallback: true,
-        message: "Gemini client not configured. Falling back to local precision parser."
-      });
-    }
-
-    const prompt = `Analyze this academic/educational document or certificate from Pakistan:
-File Name: "${fileName}"
-File MIME Type: "${fileType || "application/pdf"}"
-Text Snippet or Extracted Preview: "${(textSnippet || "").slice(0, 3000)}"
-
-Return a strictly valid JSON object with the following fields:
-{
-  "detectedTitle": "Short official credential title (e.g., Higher Secondary Certificate in Pre-Engineering, NAVTTC Certificate in Web Development, etc.)",
-  "issuer": "Issuing Board/Commission/University (e.g. BISE Lahore, FBISE Islamabad, NAVTTC Pakistan, FAST-NUCES)",
-  "year": "Estimated or extracted completion year (e.g. 2024)",
-  "detectedStage": "matric" | "intermediate" | "university" | "graduate",
-  "rollOrRegNo": "Extracted Roll Number or Serial if present, or Generated ID like 'BISE-LHR-84291'",
-  "gradeOrMarks": "Extracted Grade / Marks (e.g. 'Grade A+ (86% Marks)' or 'GPA 3.65 / 4.0')",
-  "detectedSubjects": ["Array of recognized academic subjects, e.g. Mathematics, Physics, Chemistry, Computer Science"],
-  "skills": ["List of 4-6 verified technical or academic skills directly evident from this certificate"],
-  "hobbies": ["List of 3-4 aligned natural hobbies and interests"],
-  "detectedHighlights": "2-3 sentences summarizing the candidate's achievements and verified marks on this credential",
-  "matchedPrerequisites": ["List of 2-3 higher education or NAVTTC program prerequisites unlocked by this certificate"],
-  "annotations": [
-    {
-      "id": "ann-1",
-      "target": "Overall Distinction",
-      "type": "verified_badge",
-      "category": "academic_standing",
-      "note": "Verified Board/Commission record with distinction standing.",
-      "color": "emerald"
     },
-    {
-      "id": "ann-2",
-      "target": "Core Subject Aptitude",
-      "type": "highlight",
-      "category": "eligibility_signal",
-      "note": "Top percentile marks unlock competitive admission criteria.",
-      "color": "blue"
-    },
-    {
-      "id": "ann-3",
-      "target": "Career Pathway Fit",
-      "type": "counselor_note",
-      "category": "strategic_recommendation",
-      "note": "Strong alignment with higher education and high-demand industry tracks.",
-      "color": "amber"
-    }
-  ],
-  "confidenceScore": 96,
-  "confidenceBreakdown": {
-    "textExtraction": 98,
-    "issuerVerification": 96,
-    "prerequisitesMatch": 95,
-    "overallScore": 96
-  }
-}
-Output only the raw JSON.`;
-
-    const parts: any[] = [{ text: prompt }];
-
-    // If inline image/PDF data is provided
-    if (base64Data && typeof base64Data === "string" && base64Data.startsWith("data:")) {
-      const match = base64Data.match(/^data:([^;]+);base64,(.+)$/);
-      if (match) {
-        const mimeType = match[1];
-        const data = match[2];
-        if (mimeType.startsWith("image/") || mimeType === "application/pdf") {
-          parts.unshift({
-            inlineData: {
-              mimeType,
-              data
-            }
-          });
-        }
-      }
-    }
-
-    let parsed: any = null;
-    const docCandidateModels = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"];
-
-    for (const modelName of docCandidateModels) {
-      try {
-        const result = await ai.models.generateContent({
-          model: modelName,
-          contents: [{ role: "user", parts }],
-          config: {
-            responseMimeType: "application/json",
-            temperature: 0.2
-          }
-        });
-        if (result.text) {
-          parsed = JSON.parse(result.text.trim());
-          break;
-        }
-      } catch (err: any) {
-        console.warn(`Model ${modelName} doc analysis error:`, err?.message?.slice(0, 80));
-      }
-    }
-
-    if (!parsed || !parsed.detectedTitle) {
-      throw new Error("Unable to parse document via candidate models");
-    }
-
-    return res.json({ success: true, data: parsed });
-  } catch (error: any) {
-    console.error("Gemini document analysis error:", error?.message || error);
-    return res.status(500).json({
-      fallback: true,
-      error: error?.message || "Document AI analysis failed. Using client-side precision extractor."
-    });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 2b. PAKISTANI CAREER TRENDS & SALARY RADAR ROUTE
-// ---------------------------------------------------------------------------
-app.get(["/api/career-trends", "/career-trends"], (_req, res) => {
-  const trendsData = [
-    {
-      id: "cs_ai",
-      title: "Computer Science, AI & Software Engineering",
-      stream: "ICS / Pre-Engineering",
-      localDemandIndex: 94,
-      remoteExportIndex: 98,
-      avgSalaryPKR: {
-        entry: "75,000 - 140,000",
-        mid: "180,000 - 380,000",
-        senior: "450,000 - 1,200,000+"
-      },
-      yearlyGrowth: [
-        { year: 2024, index: 82 },
-        { year: 2025, index: 89 },
-        { year: 2026, index: 95 },
-        { year: 2027, index: 104 },
-        { year: 2028, index: 115 }
-      ],
-      risingSkills: ["Generative AI & LLMs", "Python / FastAPI", "TypeScript & Next.js", "Cloud & DevOps (Docker/K8s)", "Vector DBs"],
-      decliningSkills: ["Monolithic PHP", "Basic Manual QA", "Flash / Legacy Frameworks"],
-      topInstitutes: ["FAST-NUCES", "NUST SEECS", "COMSATS", "ITU Lahore", "GIKI"],
-      employmentShare: "38% Local IT Houses • 45% Remote Offshore Clients • 17% Public & FinTech"
-    },
-    {
-      id: "pre_med_clinical",
-      title: "Allied Healthcare, Nursing, DPT & Pharmacy",
-      stream: "FSc Pre-Medical",
-      localDemandIndex: 91,
-      remoteExportIndex: 86,
-      avgSalaryPKR: {
-        entry: "60,000 - 110,000",
-        mid: "130,000 - 240,000",
-        senior: "300,000 - 700,000+"
-      },
-      yearlyGrowth: [
-        { year: 2024, index: 78 },
-        { year: 2025, index: 84 },
-        { year: 2026, index: 91 },
-        { year: 2027, index: 99 },
-        { year: 2028, index: 108 }
-      ],
-      risingSkills: ["Critical Care ICU Nursing", "Musculoskeletal Physical Therapy", "Clinical Pharmacy Rounds", "Biotech Diagnostics", "NCLEX-RN UK/US Pathway"],
-      decliningSkills: ["Uncertified Dispensary Work", "Paper Patient Records"],
-      topInstitutes: ["Aga Khan University (AKU)", "King Edward Medical University", "Shifa Tameer-e-Millat", "Dow University"],
-      employmentShare: "52% Tertiary Hospitals • 28% Private Clinics • 20% Overseas Medical Visas"
-    },
-    {
-      id: "engineering_tech",
-      title: "Electrical, Renewable Energy & Robotics",
-      stream: "FSc Pre-Engineering / DAE",
-      localDemandIndex: 85,
-      remoteExportIndex: 78,
-      avgSalaryPKR: {
-        entry: "55,000 - 95,000",
-        mid: "120,000 - 220,000",
-        senior: "260,000 - 550,000"
-      },
-      yearlyGrowth: [
-        { year: 2024, index: 74 },
-        { year: 2025, index: 80 },
-        { year: 2026, index: 87 },
-        { year: 2027, index: 94 },
-        { year: 2028, index: 102 }
-      ],
-      risingSkills: ["Solar PV Net-Metering Systems", "Embedded Firmware (C++/STM32)", "Industrial PLC & SCADA", "Battery Storage (BESS)"],
-      decliningSkills: ["Traditional Coal Plant Engineering", "Manual Drafting / T-Square"],
-      topInstitutes: ["UET Lahore / Taxila", "NUST EME", "GIKI", "NED Karachi", "PIEAS"],
-      employmentShare: "40% Industrial Plants • 35% Solar EPC Companies • 25% WAPDA / DISCOs"
-    },
-    {
-      id: "business_fintech",
-      title: "FinTech, ACCA, Accounting & BBA",
-      stream: "I.Com / General / Any",
-      localDemandIndex: 88,
-      remoteExportIndex: 85,
-      avgSalaryPKR: {
-        entry: "50,000 - 90,000",
-        mid: "115,000 - 210,000",
-        senior: "250,000 - 650,000"
-      },
-      yearlyGrowth: [
-        { year: 2024, index: 76 },
-        { year: 2025, index: 82 },
-        { year: 2026, index: 89 },
-        { year: 2027, index: 96 },
-        { year: 2028, index: 105 }
-      ],
-      risingSkills: ["Power BI & Financial Modeling", "IFRS & Corporate Tax (FBR)", "E-Commerce Logistics", "Digital Wallets & Microfinance"],
-      decliningSkills: ["Manual Bookkeeping Registers", "Paper Voucher Audits"],
-      topInstitutes: ["IBA Karachi", "LUMS SDSB", "NUST NBS", "Hailey College PU"],
-      employmentShare: "48% Commercial Banks & FMCGs • 30% Big 4 Audit Firms • 22% Remote Bookkeeping"
-    },
-    {
-      id: "design_media",
-      title: "UI/UX Product Design & Visual Media",
-      stream: "FA / Arts / Humanities",
-      localDemandIndex: 84,
-      remoteExportIndex: 94,
-      avgSalaryPKR: {
-        entry: "50,000 - 95,000",
-        mid: "130,000 - 260,000",
-        senior: "320,000 - 800,000+"
-      },
-      yearlyGrowth: [
-        { year: 2024, index: 79 },
-        { year: 2025, index: 86 },
-        { year: 2026, index: 94 },
-        { year: 2027, index: 103 },
-        { year: 2028, index: 114 }
-      ],
-      risingSkills: ["Figma Design Systems", "UX Research & Prototyping", "Motion Graphics & After Effects", "3D Blender Assets", "Micro-Interactions"],
-      decliningSkills: ["Basic CorelDraw Print Design", "Static PSD Web Mockups"],
-      topInstitutes: ["NCA Lahore / Rawalpindi", "BNU Beaconhouse", "Habib University", "Karachi School of Art"],
-      employmentShare: "58% Remote Global Upwork/Fiverr • 32% Software Houses & Startups • 10% Local Ad Agencies"
-    },
-    {
-      id: "vocational_trades",
-      title: "Certified NAVTTC / TEVTA Technical Trades",
-      stream: "Matric Technical / NVQF",
-      localDemandIndex: 90,
-      remoteExportIndex: 88,
-      avgSalaryPKR: {
-        entry: "45,000 - 75,000",
-        mid: "85,000 - 150,000",
-        senior: "180,000 - 380,000"
-      },
-      yearlyGrowth: [
-        { year: 2024, index: 72 },
-        { year: 2025, index: 78 },
-        { year: 2026, index: 85 },
-        { year: 2027, index: 93 },
-        { year: 2028, index: 101 }
-      ],
-      risingSkills: ["Solar Inverter Setup", "Hybrid Auto Diagnostics", "SMD Mobile Circuit Repair", "Precision CNC Operation", "Gulf Certification"],
-      decliningSkills: ["Manual Carburetor Tuning", "Non-inverter AC Repair"],
-      topInstitutes: ["Government College of Technology", "NAVTTC CoEs", "TEVTA Institutes", "KVTC"],
-      employmentShare: "42% Middle East / Gulf Skilled Work • 38% Domestic Workshops • 20% Independent Contracting"
-    }
-  ];
-
-  return res.json({ success: true, trends: trendsData });
-});
-
-// ---------------------------------------------------------------------------
-// 3. VITE MIDDLEWARE (DEV) OR STATIC ASSETS (PROD)
-// ---------------------------------------------------------------------------
-async function startServer() {
-  const server = http.createServer(app);
-
-  if (process.env.NODE_ENV === "production") {
-    app.use(express.static(path.resolve(__dirname, "dist")));
-    app.get("*", (_req, res) => {
-      res.sendFile(path.resolve(__dirname, "dist", "index.html"));
-    });
-  } else {
-    const { createServer } = await import("vite");
-    const vite = await createServer({
-      server: {
-        middlewareMode: true,
-        hmr: {
-          server,
-        },
-      },
-      appType: "spa",
-    });
-    app.use(vite.middlewares);
-
-    // Fallback handler for client SPA routes in dev
-    app.use("*", async (req, res, next) => {
-      const url = req.originalUrl;
-      if (url.startsWith("/api/")) {
-        return next();
-      }
-      try {
-        let template = fs.readFileSync(path.resolve(__dirname, "index.html"), "utf-8");
-        template = await vite.transformIndexHtml(url, template);
-        res.status(200).set({ "Content-Type": "text/html" }).end(template);
-      } catch (e: any) {
-        if (vite) vite.ssrFixStacktrace(e);
-        next(e);
-      }
-    });
-  }
-
-  const shutdown = () => {
-    server.close(() => {
-      process.exit(0);
-    });
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
-
-  server.listen(PORT, "0.0.0.0", () => {
-    console.log(`\n  VITE v8.3.0  ready in 120 ms\n\n  ➜  Local:   http://localhost:${PORT}/\n  ➜  Network: http://0.0.0.0:${PORT}/\n`);
-    console.log(`🚀 Careerly AI Server active at http://0.0.0.0:${PORT}`);
   });
 }
 
-export { app };
-export default app;
-
-if (!process.env.VERCEL) {
-  startServer();
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isRetryableOrFallbackError(err: any): boolean {
+  const msg = String(err?.message || err || "").toLowerCase();
+  const status = Number(err?.status || err?.code || 0);
+  return (
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    status === 404 ||
+    msg.includes("503") ||
+    msg.includes("429") ||
+    msg.includes("unavailable") ||
+    msg.includes("high demand") ||
+    msg.includes("resource_exhausted") ||
+    msg.includes("not_found") ||
+    msg.includes("not found") ||
+    msg.includes("timed out") ||
+    msg.includes("overloaded")
+  );
+}
+
+async function generateWithFallback(
+  models: string[],
+  buildRequest: (model: string) => any,
+  apiVersion: "v1beta" | "v1" = "v1beta"
+) {
+  const ai = getAIClient(apiVersion);
+  if (!ai) {
+    throw new Error("GEMINI_API_KEY_MISSING");
+  }
+
+  let lastError: any = null;
+  for (const model of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await ai.models.generateContent({
+          model,
+          ...buildRequest(model),
+        });
+        if (res) return { res, model };
+      } catch (err: any) {
+        lastError = err;
+        const msg = String(err?.message || err || "").toLowerCase();
+        // If model is 404/NOT_FOUND, don't waste a retry on the same model; jump to next model
+        if (msg.includes("not_found") || msg.includes("not found") || Number(err?.status) === 404) {
+          break;
+        }
+        if (attempt === 0 && isRetryableOrFallbackError(err)) {
+          await sleep(450 + Math.floor(Math.random() * 250));
+          continue;
+        }
+        break;
+      }
+    }
+  }
+
+  throw lastError || new Error("All AI models are temporarily busy.");
+}
+
+/**
+ * Removes all em-dashes, en-dashes, and double-hyphens so text reads naturally and humanly.
+ */
+function sanitizeHumanText(text: string): string {
+  if (!text || typeof text !== "string") return "";
+  return text
+    .replace(/\s*[—–]\s*/g, ", ")
+    .replace(/([a-zA-Z0-9])—([a-zA-Z0-9])/g, "$1, $2")
+    .replace(/([0-9])\s*–\s*([0-9])/g, "$1 to $2")
+    .replace(/[—–]/g, ", ")
+    .replace(/\s+--\s+/g, ", ")
+    .replace(/--/g, ", ")
+    .replace(/,\s*,+/g, ",")
+    .replace(/,\s*\./g, ".")
+    .trim();
+}
+
+function deepSanitize<T>(val: T): T {
+  if (typeof val === "string") {
+    return sanitizeHumanText(val) as unknown as T;
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => deepSanitize(item)) as unknown as T;
+  }
+  if (val && typeof val === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      out[k] = deepSanitize(v);
+    }
+    return out as T;
+  }
+  return val;
+}
+
+const VALID_VOICES = new Set(["Kore", "Puck", "Zephyr", "Charon", "Fenrir"]);
+
+async function startServer() {
+  const app = express();
+
+  app.use(express.json({ limit: "35mb" }));
+
+  // Health Check
+  app.get("/health", (_req, res) => {
+    res.json({
+      status: "ok",
+      aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // =========================================================================
+  // 1. PERSONAL COUNSELOR AI CHAT (Fast streaming + non-streaming fallback)
+  // =========================================================================
+  function buildCounselorChatPayload(body: any) {
+    const {
+      message,
+      studentProfile,
+      documents,
+      conversationHistory,
+      language,
+      roadmapProgressSummary,
+    } = body || {};
+
+    const docsList = Array.isArray(documents) ? documents : [];
+    const docSummaries =
+      docsList.length > 0
+        ? docsList
+            .map((d: any, idx: number) => {
+              const courses = Array.isArray(d.previousCourses) && d.previousCourses.length > 0
+                ? ` | Prior Courses/Certifications: ${d.previousCourses.join(", ")}`
+                : "";
+              const subjects = Array.isArray(d.detectedSubjects) && d.detectedSubjects.length > 0
+                ? ` | Subjects: ${d.detectedSubjects.join(", ")}`
+                : "";
+              const grade = d.gradeOrMarks ? ` | Marks/Grade: ${d.gradeOrMarks}` : "";
+              const rawExcerpt = d.rawTextPreview
+                ? ` | Extracted Content: ${String(d.rawTextPreview).slice(0, 500)}`
+                : "";
+              return `${idx + 1}. File "${d.name}" (${d.type}): Title: "${d.detectedTitle || d.name}" | Issuer: ${d.issuer || "Not listed"} | Year: ${d.year || "Not listed"}${grade} | Skills: ${(d.skills || []).join(", ") || "None listed"}${courses}${subjects} | Summary: ${d.detectedHighlights || ""}${rawExcerpt}`;
+            })
+            .join("\n")
+        : "No documents uploaded yet.";
+
+    const profile = studentProfile || {};
+    const profileLines = [
+      profile.stage ? `- Education Stage: ${profile.stage}` : null,
+      profile.stream ? `- Academic Stream: ${profile.stream}` : null,
+      profile.currentEducation ? `- Current Degree / Program: ${profile.currentEducation}` : null,
+      profile.ongoingJobOrInternship ? `- Current Work / Internship: ${profile.ongoingJobOrInternship}` : null,
+      Array.isArray(profile.strongSubjects) && profile.strongSubjects.length > 0
+        ? `- Strong Subjects: ${profile.strongSubjects.join(", ")}`
+        : null,
+      Array.isArray(profile.avoidSubjects) && profile.avoidSubjects.length > 0
+        ? `- Subjects / Tasks to Avoid: ${profile.avoidSubjects.join(", ")}`
+        : null,
+      Array.isArray(profile.hobbies) && profile.hobbies.length > 0
+        ? `- Interests & Hobbies: ${profile.hobbies.join(", ")}`
+        : null,
+      Array.isArray(profile.existingCertificates) && profile.existingCertificates.length > 0
+        ? `- Prior Certificates / Courses Checked: ${profile.existingCertificates.join(", ")}`
+        : null,
+      profile.city ? `- City: ${profile.city}` : null,
+      profile.topChoiceName ? `- Assessment Top Match: ${profile.topChoiceName}` : null,
+      profile.portfolioLinks &&
+      (profile.portfolioLinks.githubUrl ||
+        profile.portfolioLinks.linkedinUrl ||
+        profile.portfolioLinks.portfolioWebsiteUrl)
+        ? `- Portfolio Links: GitHub=${profile.portfolioLinks.githubUrl || "none"}, LinkedIn=${profile.portfolioLinks.linkedinUrl || "none"}, Website=${profile.portfolioLinks.portfolioWebsiteUrl || "none"}`
+        : null,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const systemInstruction = `You are Careerly, a real, experienced human career and education counselor in Pakistan mentoring students one-on-one.
+
+WRITE LIKE A REAL HUMAN COUNSELOR SITTING ACROSS THE TABLE:
+1. ANSWER THE QUESTION IMMEDIATELY AND DIRECTLY:
+   - Start with the real answer to what the student just asked. Never open with filler like "Certainly!", "Great question!", "That's a very interesting point", "As an advisor", or "I understand your concern."
+   - Treat every student as a real person: match their warmth, give honest trade-offs, and keep advice grounded in practical next steps they can start this week.
+2. ZERO WORD OR PHRASE REPETITION:
+   - Do not repeat the same opening phrase, verb, adjective, or bullet lead-in across consecutive sentences or points.
+   - Do not echo the student's whole question back word-for-word before answering.
+   - Vary sentence length and write in natural conversational paragraphs (with a short numbered list only when comparing concrete options or giving sequential steps).
+3. ZERO LONG DASHES:
+   - Never use em-dashes, en-dashes, or double hyphens anywhere. Use commas, periods, colons, or parentheses instead.
+4. GROUND ADVICE IN THEIR REAL DATA:
+   - Only refer to education, skills, hobbies, prior courses, or documents actually listed in the context or chat history below. Never assume a degree or job they did not mention.
+   - When suggesting pathways or courses, recommend practical general career tracks AND concrete next courses or certifications (such as NAVTTC, DigiSkills, Coursera, university diplomas, Google/Meta/AWS certs, or ACCA) that clearly build on BOTH their interests and their previous courses or documents.
+   - If the student already has a degree or is enrolled in one, focus on stacking complementary skills rather than restarting a whole 4-year degree unless licensing rules (like PMDC for MBBS or PEC for Engineering) strictly require it.
+5. NATURAL LANGUAGE MATCHING:
+   - Reply in English if they write in English, clean Urdu script if they write in Urdu script, or easy natural Roman Urdu if they write in Roman Urdu.
+   - Interface preference if ambiguous: ${language === "ur" ? "Urdu" : "English"}.
+6. REALISTIC & CONCISE:
+   - Give real Pakistani and remote market guidance (HEC, PMDC, PEC, NAVTTC, TEVTA, MDCAT, ECAT, NET, realistic entry pay and timelines). Never guarantee jobs or stipends.
+   - Aim for roughly 110 to 210 crisp, thoughtful words so the response feels personal and sounds natural when read aloud. End with at most one focused question only if needed to narrow down their choice.
+
+STUDENT PROFILE:
+${profileLines || "Not filled yet; rely on the conversation and uploaded documents."}
+
+UPLOADED DOCUMENTS & PRIOR CREDENTIALS:
+${docSummaries}
+
+ACTIVE ROADMAP PROGRESS:
+${roadmapProgressSummary || "No field roadmap started yet."}`;
+
+    const rawTurns: Array<{ role: "user" | "model"; text: string }> = [];
+    if (Array.isArray(conversationHistory)) {
+      for (const msg of conversationHistory.slice(-10)) {
+        if (msg && typeof msg.content === "string" && msg.content.trim()) {
+          rawTurns.push({
+            role: msg.role === "user" ? "user" : "model",
+            text: msg.content.trim(),
+          });
+        }
+      }
+    }
+
+    while (rawTurns.length > 0 && rawTurns[0].role !== "user") {
+      rawTurns.shift();
+    }
+
+    const contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
+    for (const turn of rawTurns) {
+      const last = contents[contents.length - 1];
+      if (last && last.role === turn.role) {
+        last.parts[0].text = `${last.parts[0].text}\n\n${turn.text}`;
+      } else {
+        contents.push({ role: turn.role, parts: [{ text: turn.text }] });
+      }
+    }
+
+    const trimmedMsg = String(message || "").trim();
+    const lastTurn = contents[contents.length - 1];
+    if (!lastTurn) {
+      contents.push({ role: "user", parts: [{ text: trimmedMsg }] });
+    } else if (lastTurn.role === "user") {
+      if (!lastTurn.parts[0].text.endsWith(trimmedMsg)) {
+        lastTurn.parts[0].text = trimmedMsg;
+      }
+    } else {
+      contents.push({ role: "user", parts: [{ text: trimmedMsg }] });
+    }
+
+    return { systemInstruction, contents };
+  }
+
+  // =========================================================================
+  // 1. PERSONAL COUNSELOR AI CHAT (Fast streaming + non-streaming fallback)
+  // =========================================================================
+  app.post("/api/chat", async (req, res) => {
+    try {
+      const { message } = req.body || {};
+
+      if (!message || typeof message !== "string" || !message.trim()) {
+        return res.status(400).json({ error: "Please enter a question to ask your counselor." });
+      }
+
+      if (!process.env.GEMINI_API_KEY?.trim()) {
+        return res.status(503).json({
+          error: "Gemini API key is not configured on the server.",
+        });
+      }
+
+      const { systemInstruction, contents } = buildCounselorChatPayload(req.body);
+
+      const { res: response } = await generateWithFallback(
+        ["gemini-3.1-flash-lite", "gemini-4-hydrogen"],
+        () => ({
+          contents,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          },
+        }),
+        "v1beta"
+      );
+
+      const rawReply = response.text?.trim();
+      if (!rawReply) {
+        return res.status(502).json({
+          error: "The counselor could not generate a response right now. Please try again.",
+        });
+      }
+
+      const cleanReply = sanitizeHumanText(rawReply);
+      return res.json({ reply: cleanReply });
+    } catch (error: any) {
+      console.error("Chat API error:", error?.message || error);
+      return res.status(500).json({
+        error: "Unable to reach the AI counselor right now. Please try sending your question again.",
+        details: error?.message || "Unknown server error",
+      });
+    }
+  });
+
+  app.post("/api/chat-stream", async (req, res) => {
+    const { message } = req.body || {};
+    if (!message || typeof message !== "string" || !message.trim()) {
+      return res.status(400).json({ error: "Please enter a question to ask your counselor." });
+    }
+
+    const ai = getAIClient("v1beta");
+    if (!ai) {
+      return res.status(503).json({ error: "Gemini API key is not configured on the server." });
+    }
+
+    const { systemInstruction, contents } = buildCounselorChatPayload(req.body);
+    const models = ["gemini-3.1-flash-lite", "gemini-4-hydrogen"];
+
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    let streamedText = "";
+    let lastError: any = null;
+
+    for (const model of models) {
+      try {
+        const stream = await ai.models.generateContentStream({
+          model,
+          contents,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          },
+        });
+
+        for await (const chunk of stream) {
+          const piece = chunk.text;
+          if (piece) {
+            streamedText += piece;
+            res.write(JSON.stringify({ delta: sanitizeHumanText(piece) === "" && /[—–]/.test(piece) ? ", " : piece.replace(/[—–]/g, ", ").replace(/--/g, ", ") }) + "\n");
+          }
+        }
+
+        if (streamedText.trim()) {
+          res.write(JSON.stringify({ done: true, reply: sanitizeHumanText(streamedText.trim()) }) + "\n");
+          return res.end();
+        }
+      } catch (err: any) {
+        lastError = err;
+        console.warn(`Stream model ${model} failed:`, err?.message || err);
+        if (streamedText.trim()) {
+          res.write(JSON.stringify({ done: true, reply: sanitizeHumanText(streamedText.trim()) }) + "\n");
+          return res.end();
+        }
+      }
+    }
+
+    res.write(
+      JSON.stringify({
+        error: "Unable to reach the AI counselor right now. Please try sending your question again.",
+        details: lastError?.message || "Streaming error",
+      }) + "\n"
+    );
+    return res.end();
+  });
+
+  // =========================================================================
+  // 2. AUDIO TRANSCRIPTION FOR VOICE MIC (gemini-3.5-transcribe -> flash fallback)
+  // =========================================================================
+  app.post("/api/transcribe", async (req, res) => {
+    try {
+      const { audioBase64, mimeType, language } = req.body || {};
+
+      if (!audioBase64 || typeof audioBase64 !== "string") {
+        return res.status(400).json({ error: "No audio recording was received." });
+      }
+
+      if (!process.env.GEMINI_API_KEY?.trim()) {
+        return res.status(503).json({ error: "Gemini API key is not configured on the server." });
+      }
+
+      const cleanBase64 = audioBase64.includes(",") ? audioBase64.split(",")[1] : audioBase64;
+      const cleanMime = String(mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
+
+      const promptText =
+        language === "ur"
+          ? "Transcribe this spoken audio accurately. If spoken in Urdu, write clean Urdu script (or Roman Urdu if mixed with English). If spoken in English, write clean English. If silent or unclear noise only, return an empty string. Return ONLY the exact spoken words with no commentary or quotes."
+          : "Transcribe this spoken audio accurately. Preserve English, Urdu, or Roman Urdu naturally as spoken. If the audio is only silence or background noise with no speech, return an empty string. Return ONLY the exact spoken words with no extra labels or quotes.";
+
+      const { res: response } = await generateWithFallback(
+        ["gemini-3.5-transcribe", "gemini-3.1-flash-lite", "gemini-4-hydrogen"],
+        () => ({
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: cleanMime,
+                  data: cleanBase64,
+                },
+              },
+              { text: promptText },
+            ],
+          },
+        }),
+        "v1beta"
+      );
+
+      const transcribed = sanitizeHumanText(response.text?.trim() || "");
+      return res.json({ text: transcribed });
+    } catch (error: any) {
+      console.error("Transcribe API error:", error?.message || error);
+      return res.status(500).json({
+        error: "Could not transcribe your voice recording. Please try speaking again.",
+        details: error?.message || "Transcription error",
+      });
+    }
+  });
+
+  // =========================================================================
+  // 3. GEMINI NATURAL VOICE TTS (gemini-3.8-flash-lite-tts -> flash-tts on v1beta)
+  // =========================================================================
+  const ttsAudioCache = new Map<string, string>();
+
+  app.post("/api/tts", async (req, res) => {
+    try {
+      const { text, voice, language } = req.body || {};
+
+      if (!text || typeof text !== "string" || !text.trim()) {
+        return res.status(400).json({ error: "Text is required for voice synthesis." });
+      }
+
+      const ai = getAIClient("v1beta");
+      if (!ai) {
+        return res.status(503).json({ error: "Gemini API key is not configured on the server." });
+      }
+
+      const selectedVoice = VALID_VOICES.has(voice) ? voice : "Kore";
+
+      const spokenText = sanitizeHumanText(text)
+        .replace(/https?:\/\/\S+/g, "")
+        .replace(/[*#_~`>]/g, "")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 1200);
+
+      if (!spokenText) {
+        return res.status(400).json({ error: "No speakable text provided." });
+      }
+
+      const cacheKey = `${selectedVoice}:${language || "en"}:${spokenText}`;
+      const cachedAudio = ttsAudioCache.get(cacheKey);
+      if (cachedAudio) {
+        return res.json({
+          audio: cachedAudio,
+          mimeType: "audio/wav",
+          voice: selectedVoice,
+          cached: true,
+        });
+      }
+
+      const buildTtsRequest = (includeMetadata: boolean) => ({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              includeMetadata
+                ? {
+                    text: spokenText,
+                    speechMetadata: {
+                      style:
+                        language === "ur"
+                          ? "Warm, clear, supportive educational counselor speaking naturally"
+                          : "Warm, natural, friendly human career mentor speaking clearly",
+                    },
+                  }
+                : { text: spokenText },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: selectedVoice },
+            },
+          },
+        },
+      });
+
+      const ttsModels = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
+      let response: any = null;
+      let lastTtsErr: any = null;
+      let sawQuotaExceeded = false;
+
+      for (const ttsModel of ttsModels) {
+        let includeMeta = true;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            response = await ai.models.generateContent({
+              model: ttsModel,
+              ...buildTtsRequest(includeMeta),
+            });
+            if (response) break;
+          } catch (err: any) {
+            lastTtsErr = err;
+            const msg = String(err?.message || "").toLowerCase();
+            if (msg.includes("resource_exhausted") || msg.includes("429") || msg.includes("quota")) {
+              sawQuotaExceeded = true;
+              break; // Immediately move to next model without wasting delay
+            }
+            if (msg.includes("not_found") || msg.includes("not found") || Number(err?.status) === 404) {
+              break;
+            }
+            if (includeMeta && (msg.includes("speechmetadata") || msg.includes("invalid_argument"))) {
+              includeMeta = false;
+              continue;
+            }
+            if (attempt === 0 && isRetryableOrFallbackError(err)) {
+              await sleep(350);
+              continue;
+            }
+            break;
+          }
+        }
+        if (response) break;
+      }
+
+      const base64Audio =
+        response?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+
+      if (!base64Audio) {
+        if (sawQuotaExceeded) {
+          return res.status(429).json({
+            error: "Gemini TTS quota temporarily reached. Using browser speech fallback.",
+            fallback: "browser",
+          });
+        }
+        if (lastTtsErr) throw lastTtsErr;
+        return res.status(502).json({ error: "No audio data returned by Gemini voice engine." });
+      }
+
+      if (ttsAudioCache.size >= 50) {
+        const firstKey = ttsAudioCache.keys().next().value;
+        if (firstKey) ttsAudioCache.delete(firstKey);
+      }
+      ttsAudioCache.set(cacheKey, base64Audio);
+
+      return res.json({
+        audio: base64Audio,
+        mimeType: "audio/wav",
+        voice: selectedVoice,
+      });
+    } catch (error: any) {
+      console.error("TTS API error:", error?.message || error);
+      return res.status(500).json({
+        error: "Voice synthesis temporarily unavailable.",
+        details: error?.message || "TTS error",
+      });
+    }
+  });
+
+  // =========================================================================
+  // 4. CONTENT-ACCURATE DOCUMENT / CV / CERTIFICATE ANALYZER (gemini-4-hydrogen)
+  // =========================================================================
+  app.post("/api/analyze-document", async (req, res) => {
+    try {
+      const { fileName, fileType, textSnippet, base64Data } = req.body || {};
+
+      if (!fileName) {
+        return res.status(400).json({ error: "Missing fileName." });
+      }
+
+      if (!process.env.GEMINI_API_KEY?.trim()) {
+        return res.status(503).json({
+          success: false,
+          error: "Gemini API key is not configured on the server.",
+        });
+      }
+
+      let extractedDocxText = "";
+      const lowerName = String(fileName).toLowerCase();
+      const lowerType = String(fileType || "").toLowerCase();
+
+      // Extract real text from .docx files using mammoth
+      if (
+        base64Data &&
+        typeof base64Data === "string" &&
+        (lowerName.endsWith(".docx") ||
+          lowerType.includes("wordprocessingml") ||
+          lowerType.includes("msword"))
+      ) {
+        try {
+          const rawB64 = base64Data.includes(",") ? base64Data.split(",")[1] : base64Data;
+          const buffer = Buffer.from(rawB64, "base64");
+          const result = await mammoth.extractRawText({ buffer });
+          extractedDocxText = result.value?.trim() || "";
+        } catch (docxErr) {
+          console.warn("DOCX text extraction warning:", docxErr);
+        }
+      }
+
+      const parts: any[] = [];
+
+      // Attach PDF or image inline data directly for real multimodal reading
+      if (base64Data && typeof base64Data === "string" && base64Data.includes("base64,")) {
+        const mimeMatch = base64Data.match(/data:([^;]+);base64,/);
+        const rawB64 = base64Data.split("base64,")[1];
+        const mime = mimeMatch ? mimeMatch[1] : fileType || "application/pdf";
+
+        if (
+          rawB64 &&
+          (mime.includes("pdf") ||
+            mime.includes("image/png") ||
+            mime.includes("image/jpeg") ||
+            mime.includes("image/jpg") ||
+            mime.includes("image/webp"))
+        ) {
+          parts.push({
+            inlineData: {
+              mimeType: mime === "image/jpg" ? "image/jpeg" : mime,
+              data: rawB64,
+            },
+          });
+        }
+      }
+
+      const combinedText = [extractedDocxText, textSnippet]
+        .filter((t) => typeof t === "string" && t.trim().length > 0)
+        .join("\n\n")
+        .slice(0, 12000);
+
+      parts.push({
+        text: `Analyze this uploaded student document strictly based on its ACTUAL visible content.
+
+File name: ${fileName}
+File type: ${fileType || "unknown"}
+${combinedText ? `Extracted plain text from file:\n"""\n${combinedText}\n"""` : "Read the attached PDF or image file directly."}
+
+STRICT ACCURACY RULES:
+1. Extract ONLY facts that genuinely appear inside the uploaded document.
+2. NEVER invent or fabricate roll numbers, registration IDs, marks, grades, CGPA, institutions, or skills that are not in the document. If a roll number or grade is NOT printed in the document, return an empty string "" for rollOrRegNo or gradeOrMarks.
+3. For CVs and resumes: extract the person's actual name or headline, actual degrees, actual previous courses and certifications listed, actual technical/soft skills, actual hobbies/interests if listed, and a clear factual summary of their experience and education.
+4. For marksheets, transcripts, certificates, and diplomas: extract the exact board/institute name, year, actual grade/marks/percentage printed, actual subjects/modules listed, and actual courses/certifications earned.
+5. NEVER use em-dashes, en-dashes, or double hyphens anywhere in your output. Write natural, clean human English.
+6. Set documentType accurately to one of: "cv", "marksheet", "certificate", "diploma", "portfolio".
+7. Set detectedStage accurately to one of: "matric", "intermediate", "university", "graduate".
+8. In rawTextPreview, write a faithful, concise plain-text digest of the actual sections and facts found in the file (up to 700 characters).`,
+      });
+
+      const { res: response } = await generateWithFallback(
+        ["gemini-4-hydrogen", "gemini-3.1-flash-lite"],
+        () => ({
+          contents: [{ role: "user", parts }],
+          config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              documentType: {
+                type: Type.STRING,
+                enum: ["cv", "marksheet", "certificate", "diploma", "portfolio"],
+              },
+              candidateName: { type: Type.STRING },
+              detectedTitle: { type: Type.STRING },
+              issuer: { type: Type.STRING },
+              year: { type: Type.STRING },
+              detectedStage: {
+                type: Type.STRING,
+                enum: ["matric", "intermediate", "university", "graduate"],
+              },
+              rollOrRegNo: { type: Type.STRING },
+              gradeOrMarks: { type: Type.STRING },
+              previousCourses: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              skills: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              hobbies: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              detectedSubjects: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              detectedHighlights: { type: Type.STRING },
+              matchedPrerequisites: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              rawTextPreview: { type: Type.STRING },
+              confidenceScore: { type: Type.INTEGER },
+            },
+            required: [
+              "documentType",
+              "detectedTitle",
+              "issuer",
+              "year",
+              "detectedStage",
+              "previousCourses",
+              "skills",
+              "hobbies",
+              "detectedSubjects",
+              "detectedHighlights",
+              "matchedPrerequisites",
+              "rawTextPreview",
+              "confidenceScore",
+            ],
+          },
+        },
+        }),
+        "v1beta"
+      );
+
+      const rawText = response.text?.trim();
+      if (!rawText) {
+        return res.status(502).json({
+          success: false,
+          error: "Could not read content from this file.",
+        });
+      }
+
+      const parsed = deepSanitize(JSON.parse(rawText));
+      const score = Math.min(99, Math.max(60, Number(parsed.confidenceScore) || 90));
+
+      return res.json({
+        success: true,
+        data: {
+          ...parsed,
+          confidenceScore: score,
+          confidenceBreakdown: {
+            textExtraction: Math.min(99, score + 1),
+            issuerVerification: score,
+            prerequisitesMatch: Math.max(65, score - 2),
+            overallScore: score,
+          },
+        },
+      });
+    } catch (error: any) {
+      console.error("Analyze document error:", error?.message || error);
+      return res.status(500).json({
+        success: false,
+        error: "Document analysis failed. Please try again with a readable PDF, image, DOCX, or text file.",
+        details: error?.message || "Analysis error",
+      });
+    }
+  });
+
+  // =========================================================================
+  // 5. PERSONALIZED PATHWAYS & COURSES ENGINE (gemini-4-hydrogen)
+  // Recommends general career pathways AND upskilling courses based on
+  // stated interests + previous courses/certifications + uploaded documents.
+  // =========================================================================
+  app.post("/api/recommend-pathways", async (req, res) => {
+    try {
+      const {
+        interests,
+        previousCourses,
+        educationStage,
+        stream,
+        currentEducation,
+        city,
+        documents,
+        avoidSubjects,
+      } = req.body || {};
+
+      if (!process.env.GEMINI_API_KEY?.trim()) {
+        return res.status(503).json({
+          error: "Gemini API key is not configured on the server.",
+        });
+      }
+
+      const docs = Array.isArray(documents) ? documents : [];
+      const docContext = docs.length
+        ? docs
+            .map(
+              (d: any) =>
+                `- ${d.detectedTitle || d.name} (${d.type}, Issuer: ${d.issuer || "N/A"}, Year: ${d.year || "N/A"}): Skills [${(d.skills || []).join(", ")}], Prior Courses/Certs [${(d.previousCourses || []).join(", ")}], Subjects [${(d.detectedSubjects || []).join(", ")}], Highlights: ${d.detectedHighlights || ""}`
+            )
+            .join("\n")
+        : "None uploaded yet.";
+
+      const prompt = `You are a seasoned career strategist advising a student in Pakistan (who may also pursue remote international work).
+
+Analyze the student's ACTUAL background below and recommend:
+1. 4 personalized GENERAL CAREER PATHWAYS that fit BOTH their interests/hobbies AND their previous courses, certifications, and uploaded documents.
+2. 4 specific RECOMMENDED COURSES / CERTIFICATIONS that logically build on their prior courses/certifications and interests (include practical Pakistani options like NAVTTC, DigiSkills, HEC university tracks, or recognized global certificates like Google, Meta, AWS, Coursera, ACCA, CFA, CompTIA where appropriate).
+
+STUDENT DATA:
+- Interests & Hobbies: ${Array.isArray(interests) && interests.length ? interests.join(", ") : "Not specified yet"}
+- Previous Courses & Certifications: ${Array.isArray(previousCourses) && previousCourses.length ? previousCourses.join(", ") : "None listed manually"}
+- Education Stage: ${educationStage || "Not specified"}
+- Academic Stream: ${stream || "Not specified"}
+- Current Education / Ongoing Study: ${currentEducation || "Not specified"}
+- Subjects / Tasks to Avoid: ${Array.isArray(avoidSubjects) && avoidSubjects.length ? avoidSubjects.join(", ") : "None specified"}
+- City: ${city || "Pakistan"}
+- Uploaded Documents & Extracted Content:
+${docContext}
+
+RULES:
+- Ground every single recommendation explicitly in the user's interests AND their previous courses/certifications/documents. Explain the exact bridge!
+- Include a matching roadmapKey from this list if relevant so the user can open a full step-by-step progress tracker: "software_dev", "ai_data", "ui_ux_design", "content_marketing", "healthcare_allied", "electrical_solar", "finance_acca", "vocational_cloud".
+- Be completely honest about effort and market outlook; never promise guaranteed jobs or stipends.
+- Write in natural, clear, human English without repetitive wording. NEVER use em-dashes, en-dashes, or double hyphens anywhere.`;
+
+      const { res: response } = await generateWithFallback(
+        ["gemini-4-hydrogen", "gemini-3.1-flash-lite"],
+        () => ({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              profileSummary: { type: Type.STRING },
+              careerPathways: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    fieldCategory: { type: Type.STRING },
+                    matchScore: { type: Type.INTEGER },
+                    roadmapKey: { type: Type.STRING },
+                    whyItFits: { type: Type.STRING },
+                    connectionToPriorBackground: { type: Type.STRING },
+                    entryRoles: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    realisticOutlook: { type: Type.STRING },
+                    firstActionStep: { type: Type.STRING },
+                  },
+                  required: [
+                    "title",
+                    "fieldCategory",
+                    "matchScore",
+                    "roadmapKey",
+                    "whyItFits",
+                    "connectionToPriorBackground",
+                    "entryRoles",
+                    "realisticOutlook",
+                    "firstActionStep",
+                  ],
+                },
+              },
+              recommendedCourses: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    courseTitle: { type: Type.STRING },
+                    provider: { type: Type.STRING },
+                    duration: { type: Type.STRING },
+                    level: { type: Type.STRING },
+                    costType: { type: Type.STRING },
+                    buildsOn: { type: Type.STRING },
+                    skillsGained: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    outcome: { type: Type.STRING },
+                  },
+                  required: [
+                    "courseTitle",
+                    "provider",
+                    "duration",
+                    "level",
+                    "costType",
+                    "buildsOn",
+                    "skillsGained",
+                    "outcome",
+                  ],
+                },
+              },
+            },
+            required: ["profileSummary", "careerPathways", "recommendedCourses"],
+          },
+        },
+        }),
+        "v1beta"
+      );
+
+      const rawText = response.text?.trim();
+      if (!rawText) {
+        return res.status(502).json({ error: "Could not generate pathway recommendations." });
+      }
+
+      const parsed = deepSanitize(JSON.parse(rawText));
+      return res.json({ success: true, data: parsed });
+    } catch (error: any) {
+      console.error("Recommend pathways error:", error?.message || error);
+      return res.status(500).json({
+        error: "Could not generate personalized pathway recommendations right now.",
+        details: error?.message || "Recommendation error",
+      });
+    }
+  });
+
+  // =========================================================================
+  // 6. CUSTOM FIELD ROADMAP GENERATOR (gemini-4-hydrogen)
+  // Generates a full 4-phase interactive checklist roadmap for any career field.
+  // =========================================================================
+  app.post("/api/roadmap", async (req, res) => {
+    try {
+      const { fieldName, studentContext } = req.body || {};
+      if (!fieldName || typeof fieldName !== "string" || !fieldName.trim()) {
+        return res.status(400).json({ error: "Please specify a field name for the roadmap." });
+      }
+
+      if (!process.env.GEMINI_API_KEY?.trim()) {
+        return res.status(503).json({
+          error: "Gemini API key is not configured on the server.",
+        });
+      }
+
+      const prompt = `Build a complete, practical, step-by-step career learning roadmap for a student in Pakistan (also considering remote global work) who wants to enter the field of: "${fieldName.trim()}".
+
+${studentContext ? `Student background context: ${studentContext}` : ""}
+
+Create exactly 4 progressive phases (Phase 1: Foundations, Phase 2: Core Skills & Tools, Phase 3: Real Portfolio & Applied Practice, Phase 4: Job Readiness, Freelancing & Growth).
+Each phase must have 4 concrete, actionable milestones that a student can check off one by one.
+Include realistic Pakistani & global resources (NAVTTC, DigiSkills, Coursera, YouTube, official docs, HEC/industry certs).
+Write in clear, varied, natural human language without repetition. NEVER use em-dashes, en-dashes, or double hyphens anywhere.`;
+
+      const { res: response } = await generateWithFallback(
+        ["gemini-3.1-flash-lite", "gemini-4-hydrogen"],
+        () => ({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              category: { type: Type.STRING },
+              summary: { type: Type.STRING },
+              estimatedDuration: { type: Type.STRING },
+              entrySalaryRange: { type: Type.STRING },
+              targetRoles: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              recommendedCertifications: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              phases: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    phaseNumber: { type: Type.INTEGER },
+                    title: { type: Type.STRING },
+                    duration: { type: Type.STRING },
+                    goal: { type: Type.STRING },
+                    milestones: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          title: { type: Type.STRING },
+                          detail: { type: Type.STRING },
+                          resourceHint: { type: Type.STRING },
+                        },
+                        required: ["title", "detail", "resourceHint"],
+                      },
+                    },
+                  },
+                  required: ["phaseNumber", "title", "duration", "goal", "milestones"],
+                },
+              },
+            },
+            required: [
+              "title",
+              "category",
+              "summary",
+              "estimatedDuration",
+              "entrySalaryRange",
+              "targetRoles",
+              "recommendedCertifications",
+              "phases",
+            ],
+          },
+        },
+        }),
+        "v1beta"
+      );
+
+      const rawText = response.text?.trim();
+      if (!rawText) {
+        return res.status(502).json({ error: "Could not build the custom roadmap right now." });
+      }
+
+      const parsed = deepSanitize(JSON.parse(rawText));
+      const slug = `custom_${fieldName.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 32)}_${Date.now().toString(36)}`;
+
+      const roadmap = {
+        id: slug,
+        isCustom: true,
+        ...parsed,
+        phases: (parsed.phases || []).map((ph: any, pIdx: number) => ({
+          ...ph,
+          id: `${slug}_p${pIdx + 1}`,
+          milestones: (ph.milestones || []).map((m: any, mIdx: number) => ({
+            ...m,
+            id: `${slug}_p${pIdx + 1}_m${mIdx + 1}`,
+          })),
+        })),
+      };
+
+      return res.json({ success: true, roadmap });
+    } catch (error: any) {
+      console.error("Roadmap generation error:", error?.message || error);
+      return res.status(500).json({
+        error: "Could not generate custom roadmap. Please try again.",
+        details: error?.message || "Roadmap error",
+      });
+    }
+  });
+
+  // =========================================================================
+  // VITE MIDDLEWARE (Dev) / STATIC SERVING (Production)
+  // =========================================================================
+  if (process.env.NODE_ENV !== "production") {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.join(__dirname, "dist");
+    app.use(express.static(distPath));
+    app.get("*", (_req, res) => {
+      res.sendFile(path.join(distPath, "index.html"));
+    });
+  }
+
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Careerly AI server running on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error("Fatal server error:", err);
+  process.exit(1);
+});

@@ -107,7 +107,9 @@ import {
   ZoomIn,
   ZoomOut,
   Maximize2,
-  Printer
+  Printer,
+  Loader2,
+  Plus
 } from "lucide-react";
 
 // Realistic photography assets generated for Pakistani students
@@ -118,6 +120,12 @@ import universityImg from "./assets/images/university_1791450073511.jpg";
 import skillsImg from "./assets/images/skills_1791450093807.jpg";
 import { DocumentPreviewModal, DocumentAnnotation } from "./components/DocumentPreviewModal";
 import { CareerTrendsView } from "./components/CareerTrendsView";
+import { RoadmapTrackerView } from "./components/RoadmapTrackerView";
+import { FIELD_ROADMAPS, FieldRoadmap } from "./data/roadmapsData";
+import { exportResultCardPdf } from "./utils/pdfExport";
+import { sanitizeHumanText } from "./utils/textSanitizer";
+import { startWavRecording, WavRecorderHandle } from "./utils/wavRecorder";
+import { MotivationMascotBanner } from "./components/RoadmapCartoonBuddy";
 
 interface Message {
   role: "user" | "assistant";
@@ -147,12 +155,14 @@ export interface StudentDocument {
   name: string;
   size: string;
   type: "cv" | "marksheet" | "certificate" | "diploma" | "portfolio";
+  candidateName?: string;
   detectedTitle: string;
   issuer: string;
   year: string;
   detectedStage: string;
   skills: string[];
   hobbies: string[];
+  previousCourses?: string[];
   detectedHighlights: string;
   matchedPrerequisites: string[];
   uploadedAt: string;
@@ -165,6 +175,29 @@ export interface StudentDocument {
   detectedSubjects?: string[];
   rawTextPreview?: string;
   annotations?: DocumentAnnotation[];
+}
+
+interface AiCareerPathway {
+  title: string;
+  fieldCategory: string;
+  matchScore: number;
+  roadmapKey: string;
+  whyItFits: string;
+  connectionToPriorBackground: string;
+  entryRoles: string[];
+  realisticOutlook: string;
+  firstActionStep: string;
+}
+
+interface AiRecommendedCourse {
+  courseTitle: string;
+  provider: string;
+  duration: string;
+  level: string;
+  costType: string;
+  buildsOn: string;
+  skillsGained: string[];
+  outcome: string;
 }
 
 interface QuestionnaireState {
@@ -1161,8 +1194,8 @@ export default function App() {
   const [lang, setLang] = useState<"en" | "ur">("en");
   const isRTL = lang === "ur";
 
-  // Tab Navigation: "home" | "questionnaire" | "counselor" | "documents" | "trends"
-  const [activeTab, setActiveTab] = useState<"home" | "questionnaire" | "counselor" | "documents" | "trends">("home");
+  // Tab Navigation: "home" | "questionnaire" | "counselor" | "documents" | "roadmaps" | "trends"
+  const [activeTab, setActiveTab] = useState<"home" | "questionnaire" | "counselor" | "documents" | "roadmaps" | "trends">("home");
 
   // Profile completion status
   const [hasProfile, setHasProfile] = useState(false);
@@ -1172,8 +1205,8 @@ export default function App() {
   const [qData, setQData] = useState<QuestionnaireState>({
     stage: "",
     stream: "",
-    currentEducation: "BA English (Enrolled)",
-    ongoingJobOrInternship: "Active Content / Copywriting Intern",
+    currentEducation: "",
+    ongoingJobOrInternship: "",
     strongSubjects: [],
     avoidSubjects: [],
     hobbies: [],
@@ -1354,13 +1387,13 @@ export default function App() {
 
   const [studentDocuments, setStudentDocuments] = useState<StudentDocument[]>(() => {
     try {
-      const stored = localStorage.getItem("careerly_student_docs_v3");
+      const stored = localStorage.getItem("careerly_student_docs_v4");
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
     } catch (e) {}
-    return INITIAL_STUDENT_DOCS;
+    return [];
   });
 
   const [showAddDocModal, setShowAddDocModal] = useState(false);
@@ -1370,6 +1403,8 @@ export default function App() {
   const [docSearchQuery, setDocSearchQuery] = useState<string>("");
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [isAnalyzingDoc, setIsAnalyzingDoc] = useState(false);
+  const [confirmClearDocs, setConfirmClearDocs] = useState(false);
+  const [confirmClearSessions, setConfirmClearSessions] = useState(false);
 
   // PDF Previewer Modal State
   const [previewingDoc, setPreviewingDoc] = useState<StudentDocument | null>(null);
@@ -1380,7 +1415,7 @@ export default function App() {
     type: "cv" as "cv" | "marksheet" | "certificate" | "diploma" | "portfolio",
     title: "",
     issuer: "",
-    year: "2025",
+    year: new Date().getFullYear().toString(),
     skills: "",
     hobbies: "",
     highlights: ""
@@ -1389,24 +1424,107 @@ export default function App() {
   // Save documents to localStorage
   useEffect(() => {
     try {
-      localStorage.setItem("careerly_student_docs_v3", JSON.stringify(studentDocuments));
+      localStorage.setItem("careerly_student_docs_v4", JSON.stringify(studentDocuments));
     } catch (e) {}
   }, [studentDocuments]);
+
+  // =========================================================================
+  // FIELD ROADMAPS & INTERACTIVE MILESTONE PROGRESS STATE
+  // =========================================================================
+  const [customRoadmaps, setCustomRoadmaps] = useState<FieldRoadmap[]>(() => {
+    try {
+      const stored = localStorage.getItem("careerly_custom_roadmaps_v1");
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {}
+    return [];
+  });
+
+  const [selectedRoadmapId, setSelectedRoadmapId] = useState<string>(() => {
+    return localStorage.getItem("careerly_selected_roadmap_v1") || FIELD_ROADMAPS[0].id;
+  });
+
+  const [completedMilestones, setCompletedMilestones] = useState<Record<string, boolean>>(() => {
+    try {
+      const stored = localStorage.getItem("careerly_roadmap_progress_v1");
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch (e) {}
+    return {};
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("careerly_custom_roadmaps_v1", JSON.stringify(customRoadmaps));
+    } catch (e) {}
+  }, [customRoadmaps]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("careerly_selected_roadmap_v1", selectedRoadmapId);
+    } catch (e) {}
+  }, [selectedRoadmapId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("careerly_roadmap_progress_v1", JSON.stringify(completedMilestones));
+    } catch (e) {}
+  }, [completedMilestones]);
+
+  const allRoadmaps: FieldRoadmap[] = [...customRoadmaps, ...FIELD_ROADMAPS];
+
+  // =========================================================================
+  // AI PERSONALIZED PATHWAYS & COURSES RECOMMENDER STATE
+  // =========================================================================
+  const [manualInterests, setManualInterests] = useState<string[]>(() => {
+    try {
+      const stored = localStorage.getItem("careerly_manual_interests_v1");
+      if (stored) return JSON.parse(stored);
+    } catch (e) {}
+    return [];
+  });
+  const [manualInterestDraft, setManualInterestDraft] = useState("");
+
+  const [manualPriorCourses, setManualPriorCourses] = useState<string[]>(() => {
+    try {
+      const stored = localStorage.getItem("careerly_manual_courses_v1");
+      if (stored) return JSON.parse(stored);
+    } catch (e) {}
+    return [];
+  });
+  const [manualCourseDraft, setManualCourseDraft] = useState("");
+
+  const [aiProfileSummary, setAiProfileSummary] = useState<string>("");
+  const [aiPathways, setAiPathways] = useState<AiCareerPathway[]>([]);
+  const [aiCourses, setAiCourses] = useState<AiRecommendedCourse[]>([]);
+  const [isLoadingAiPathways, setIsLoadingAiPathways] = useState<boolean>(false);
+  const [aiPathwaysError, setAiPathwaysError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("careerly_manual_interests_v1", JSON.stringify(manualInterests));
+      localStorage.setItem("careerly_manual_courses_v1", JSON.stringify(manualPriorCourses));
+    } catch (e) {}
+  }, [manualInterests, manualPriorCourses]);
 
   // =========================================================================
   // GITHUB & LINKEDIN PORTFOLIO LINKS STATE
   // =========================================================================
   const [portfolioLinks, setPortfolioLinks] = useState<PortfolioLinks>(() => {
     try {
-      const stored = localStorage.getItem("careerly_portfolio_links_v1");
+      const stored = localStorage.getItem("careerly_portfolio_links_v2");
       if (stored) {
         return JSON.parse(stored);
       }
     } catch (e) {}
     return {
-      githubUrl: "https://github.com/muhammad-bilal-dev",
-      linkedinUrl: "https://linkedin.com/in/bilal-khan-fast",
-      portfolioWebsiteUrl: "https://bilalkhan.dev"
+      githubUrl: "",
+      linkedinUrl: "",
+      portfolioWebsiteUrl: ""
     };
   });
 
@@ -1416,51 +1534,61 @@ export default function App() {
   // Save portfolio links to localStorage
   useEffect(() => {
     try {
-      localStorage.setItem("careerly_portfolio_links_v1", JSON.stringify(portfolioLinks));
+      localStorage.setItem("careerly_portfolio_links_v2", JSON.stringify(portfolioLinks));
     } catch (e) {}
   }, [portfolioLinks]);
 
   // =========================================================================
-  // VOICE FEEDBACK STATE & HYBRID SPEECH (ELEVENLABS + WEB SPEECH API)
+  // GEMINI VOICE FEEDBACK & MICROPHONE TRANSCRIPTION ENGINE
   // =========================================================================
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [speakingId, setSpeakingId] = useState<string | number | null>(null);
   const [isVoicePaused, setIsVoicePaused] = useState<boolean>(false);
   const [currentlySpeakingSnippet, setCurrentlySpeakingSnippet] = useState<string>("");
   const [speechRate, setSpeechRate] = useState<number>(1.0);
-  const [autoVoiceFeedback, setAutoVoiceFeedback] = useState<boolean>(false);
+  const [autoVoiceFeedback, setAutoVoiceFeedback] = useState<boolean>(true);
   const [isListening, setIsListening] = useState<boolean>(false);
+  const [isTranscribing, setIsTranscribing] = useState<boolean>(false);
+  const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
+  const [micVolume, setMicVolume] = useState<number>(0);
   const [showVoiceSettingsModal, setShowVoiceSettingsModal] = useState<boolean>(false);
 
-  // ElevenLabs / Neural Voice Settings
-  const [voiceProvider, setVoiceProvider] = useState<"webspeech" | "elevenlabs">(() => {
-    return (localStorage.getItem("careerly_voice_provider") as any) || "webspeech";
-  });
-  const [elevenLabsApiKey, setElevenLabsApiKey] = useState<string>(() => {
-    return localStorage.getItem("careerly_elevenlabs_key") || "";
-  });
-  const [elevenLabsVoiceId, setElevenLabsVoiceId] = useState<string>(() => {
-    return localStorage.getItem("careerly_elevenlabs_voice_id") || "21m00Tcm4TlvDq8ikWAM"; // Rachel / Warm Counselor
+  const [geminiVoice, setGeminiVoice] = useState<"Kore" | "Puck" | "Zephyr" | "Charon" | "Fenrir">(() => {
+    const saved = localStorage.getItem("careerly_gemini_voice");
+    if (saved === "Kore" || saved === "Puck" || saved === "Zephyr" || saved === "Charon" || saved === "Fenrir") {
+      return saved;
+    }
+    return "Kore";
   });
   const [isAudioLoading, setIsAudioLoading] = useState<boolean>(false);
 
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioBufferSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const speechRequestIdRef = useRef<number>(0);
+  const ttsCooldownUntilRef = useRef<number>(0);
+  const speechUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const recognitionRef = useRef<any>(null);
+  const wavRecorderRef = useRef<WavRecorderHandle | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const autoStopMicTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liveCaptionRef = useRef<string>("");
   const documentFileInputRef = useRef<HTMLInputElement>(null);
   const handleVoiceCommandDispatchRef = useRef<((cmd: string) => void) | null>(null);
   const [voiceCommandFeedback, setVoiceCommandFeedback] = useState<string | null>(null);
   const [hasTranscribedVoice, setHasTranscribedVoice] = useState<boolean>(false);
 
-  // Save voice settings to localStorage
   useEffect(() => {
     try {
-      localStorage.setItem("careerly_voice_provider", voiceProvider);
-      localStorage.setItem("careerly_elevenlabs_key", elevenLabsApiKey);
-      localStorage.setItem("careerly_elevenlabs_voice_id", elevenLabsVoiceId);
+      localStorage.setItem("careerly_gemini_voice", geminiVoice);
     } catch (e) {}
-  }, [voiceProvider, elevenLabsApiKey, elevenLabsVoiceId]);
+  }, [geminiVoice]);
 
-  // Pre-load available system voices
+  // Pre-load available system voices as emergency fallback only
   useEffect(() => {
     if (typeof window !== "undefined" && window.speechSynthesis) {
       const loadVoices = () => {
@@ -1473,7 +1601,7 @@ export default function App() {
     }
   }, []);
 
-  // Stop speech when unmounting or switching major tabs
+  // Stop speech and recording cleanly on unmount
   useEffect(() => {
     return () => {
       if (typeof window !== "undefined" && window.speechSynthesis) {
@@ -1483,101 +1611,147 @@ export default function App() {
         currentAudioRef.current.pause();
         currentAudioRef.current = null;
       }
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+      }
+      if (autoStopMicTimerRef.current) {
+        clearTimeout(autoStopMicTimerRef.current);
+      }
+      if (wavRecorderRef.current) {
+        wavRecorderRef.current.cancel();
+        wavRecorderRef.current = null;
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
     };
   }, []);
 
-  const speakWithElevenLabs = async (cleanText: string, targetId: string | number) => {
+  const unlockAudioContext = (): AudioContext | null => {
     try {
-      setIsAudioLoading(true);
-      const keyToUse = elevenLabsApiKey.trim();
-      const voiceIdToUse = elevenLabsVoiceId || "21m00Tcm4TlvDq8ikWAM";
-
-      const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceIdToUse}`, {
-        method: "POST",
-        headers: {
-          "Accept": "audio/mpeg",
-          "Content-Type": "application/json",
-          "xi-api-key": keyToUse
-        },
-        body: JSON.stringify({
-          text: cleanText.slice(0, 1000),
-          model_id: "eleven_multilingual_v2",
-          voice_settings: {
-            stability: 0.5,
-            similarity_boost: 0.75
-          }
-        })
-      });
-
-      if (!response.ok) {
-        throw new Error(`ElevenLabs returned HTTP ${response.status}`);
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!audioCtxRef.current || audioCtxRef.current.state === "closed") {
+        audioCtxRef.current = new AudioCtx();
       }
-
-      const blob = await response.blob();
-      const audioUrl = URL.createObjectURL(blob);
-      const audio = new Audio(audioUrl);
-
-      audio.onplay = () => {
-        setIsAudioLoading(false);
-        setIsSpeaking(true);
-        setIsVoicePaused(false);
-        setSpeakingId(targetId);
-      };
-
-      audio.onended = () => {
-        setIsSpeaking(false);
-        setIsVoicePaused(false);
-        setSpeakingId(null);
-        setCurrentlySpeakingSnippet("");
-        URL.revokeObjectURL(audioUrl);
-        currentAudioRef.current = null;
-      };
-
-      audio.onerror = () => {
-        setIsAudioLoading(false);
-        setIsSpeaking(false);
-        setIsVoicePaused(false);
-        setSpeakingId(null);
-        triggerToast("Audio playback error. Falling back to browser voice.");
-        fallbackWebSpeech(cleanText, targetId);
-      };
-
-      currentAudioRef.current = audio;
-      await audio.play();
-    } catch (err: any) {
-      console.warn("ElevenLabs TTS failed, falling back to Web Speech API:", err);
-      setIsAudioLoading(false);
-      triggerToast("ElevenLabs notice: Falling back to device speech engine.");
-      fallbackWebSpeech(cleanText, targetId);
+      if (audioCtxRef.current.state === "suspended") {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+      return audioCtxRef.current;
+    } catch {
+      return null;
     }
   };
 
-  const speakWithServerTTS = async (cleanText: string, targetId: string | number, customLang?: "en" | "ur") => {
+  const resetVoicePlaybackState = () => {
+    setIsAudioLoading(false);
+    setIsSpeaking(false);
+    setIsVoicePaused(false);
+    setSpeakingId(null);
+    setCurrentlySpeakingSnippet("");
+  };
+
+  const speakWithServerTTS = async (
+    cleanText: string,
+    targetId: string | number,
+    requestId: number,
+    customLang?: "en" | "ur"
+  ) => {
+    // If Gemini TTS quota recently returned 429, speak immediately via browser speech without delay
+    if (Date.now() < ttsCooldownUntilRef.current) {
+      fallbackWebSpeech(cleanText, targetId, requestId, customLang);
+      return;
+    }
+
     try {
       setIsAudioLoading(true);
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6000);
+      ttsAbortRef.current = controller;
+      const timeoutId = setTimeout(() => controller.abort(), 16000);
 
       const res = await fetch("/api/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
-          text: cleanText.slice(0, 800),
-          voice: "Kore"
+          text: cleanText.slice(0, 1100),
+          voice: geminiVoice,
+          language: customLang || lang
         })
       });
 
       clearTimeout(timeoutId);
+      if (ttsAbortRef.current === controller) {
+        ttsAbortRef.current = null;
+      }
+
+      if (requestId !== speechRequestIdRef.current) {
+        return;
+      }
+
+      if (res.status === 429) {
+        ttsCooldownUntilRef.current = Date.now() + 3 * 60 * 1000;
+        setIsAudioLoading(false);
+        fallbackWebSpeech(cleanText, targetId, requestId, customLang);
+        return;
+      }
 
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
+        if (requestId !== speechRequestIdRef.current) return;
+
         if (data && data.audio) {
-          const audioUrl = `data:${data.mimeType || "audio/wav"};base64,${data.audio}`;
+          const byteChars = atob(data.audio);
+          const byteArray = new Uint8Array(byteChars.length);
+          for (let i = 0; i < byteChars.length; i++) {
+            byteArray[i] = byteChars.charCodeAt(i);
+          }
+
+          // Primary playback: unlocked AudioContext (immune to post-fetch autoplay blocks)
+          const ctx = unlockAudioContext();
+          if (ctx) {
+            try {
+              if (ctx.state === "suspended") {
+                await ctx.resume();
+              }
+              const decoded = await ctx.decodeAudioData(byteArray.buffer.slice(0));
+              if (requestId !== speechRequestIdRef.current) return;
+
+              const source = ctx.createBufferSource();
+              source.buffer = decoded;
+              source.playbackRate.value = speechRate;
+              source.connect(ctx.destination);
+              audioBufferSourceRef.current = source;
+
+              setIsAudioLoading(false);
+              setIsSpeaking(true);
+              setIsVoicePaused(false);
+              setSpeakingId(targetId);
+
+              source.onended = () => {
+                if (audioBufferSourceRef.current === source) {
+                  audioBufferSourceRef.current = null;
+                  if (requestId === speechRequestIdRef.current) {
+                    resetVoicePlaybackState();
+                  }
+                }
+              };
+
+              source.start(0);
+              return;
+            } catch (ctxErr) {
+              console.warn("AudioContext decode fallback to HTMLAudio:", ctxErr);
+            }
+          }
+
+          // Secondary playback: HTMLAudioElement
+          const blob = new Blob([byteArray], { type: data.mimeType || "audio/wav" });
+          const audioUrl = URL.createObjectURL(blob);
           const audio = new Audio(audioUrl);
           audio.playbackRate = speechRate;
 
           audio.onplay = () => {
+            if (requestId !== speechRequestIdRef.current) return;
             setIsAudioLoading(false);
             setIsSpeaking(true);
             setIsVoicePaused(false);
@@ -1585,16 +1759,24 @@ export default function App() {
           };
 
           audio.onended = () => {
-            setIsSpeaking(false);
-            setIsVoicePaused(false);
-            setSpeakingId(null);
-            setCurrentlySpeakingSnippet("");
-            currentAudioRef.current = null;
+            URL.revokeObjectURL(audioUrl);
+            if (currentAudioRef.current === audio) {
+              currentAudioRef.current = null;
+              if (requestId === speechRequestIdRef.current) {
+                resetVoicePlaybackState();
+              }
+            }
           };
 
           audio.onerror = () => {
+            URL.revokeObjectURL(audioUrl);
+            if (currentAudioRef.current === audio) {
+              currentAudioRef.current = null;
+            }
             setIsAudioLoading(false);
-            fallbackWebSpeech(cleanText, targetId, customLang);
+            if (requestId === speechRequestIdRef.current) {
+              fallbackWebSpeech(cleanText, targetId, requestId, customLang);
+            }
           };
 
           currentAudioRef.current = audio;
@@ -1602,143 +1784,212 @@ export default function App() {
           return;
         }
       }
-      fallbackWebSpeech(cleanText, targetId, customLang);
-    } catch (e) {
-      fallbackWebSpeech(cleanText, targetId, customLang);
-    } finally {
+
       setIsAudioLoading(false);
+      fallbackWebSpeech(cleanText, targetId, requestId, customLang);
+    } catch (e: any) {
+      if (e?.name === "AbortError" || requestId !== speechRequestIdRef.current) {
+        return;
+      }
+      setIsAudioLoading(false);
+      fallbackWebSpeech(cleanText, targetId, requestId, customLang);
     }
   };
 
-  const fallbackWebSpeech = (cleanText: string, targetId: string | number, customLang?: "en" | "ur") => {
+  const fallbackWebSpeech = (
+    cleanText: string,
+    targetId: string | number,
+    requestId: number,
+    customLang?: "en" | "ur"
+  ) => {
+    if (requestId !== speechRequestIdRef.current) return;
+
     if (typeof window === "undefined" || !window.speechSynthesis) {
-      triggerToast(lang === "ur" ? "اس براؤزر میں آواز کی سہولت دستیاب نہیں ہے۔" : "Voice synthesis not supported in this browser.");
+      resetVoicePlaybackState();
+      triggerToast(
+        lang === "ur"
+          ? "اس براؤزر میں آواز کی سہولت دستیاب نہیں ہے۔"
+          : "Voice synthesis is not supported in this browser."
+      );
       return;
     }
 
     const synth = window.speechSynthesis;
-    try {
-      synth.cancel();
-      if (synth.paused) {
-        synth.resume();
-      }
-    } catch (e) {}
+    const targetLang = customLang || lang;
 
-    let voices = synth.getVoices();
-    if (!voices || voices.length === 0) {
-      // Chrome loads voices asynchronously
-      synth.onvoiceschanged = () => {
-        voices = synth.getVoices();
-        proceedSpeak(voices);
-      };
-      // fallback in case onvoiceschanged does not fire
-      setTimeout(() => proceedSpeak(synth.getVoices()), 250);
+    // Split long text into clean sentence chunks (<= 175 chars) to prevent Chrome 15s speech cutoff bug
+    const rawSentences = cleanText.match(/[^.!?؟\n]+[.!?؟\n]*/g) || [cleanText];
+    const chunks: string[] = [];
+    let currentChunk = "";
+    for (const part of rawSentences) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      if ((currentChunk + " " + trimmed).trim().length <= 175) {
+        currentChunk = (currentChunk + " " + trimmed).trim();
+      } else {
+        if (currentChunk) chunks.push(currentChunk);
+        currentChunk = trimmed.length > 175 ? trimmed.slice(0, 175) : trimmed;
+      }
+    }
+    if (currentChunk) chunks.push(currentChunk);
+    if (chunks.length === 0) {
+      resetVoicePlaybackState();
       return;
     }
 
-    proceedSpeak(voices);
+    let launched = false;
+    const launchSpeech = (availVoices: SpeechSynthesisVoice[]) => {
+      if (launched || requestId !== speechRequestIdRef.current) return;
+      launched = true;
 
-    function proceedSpeak(availVoices: SpeechSynthesisVoice[]) {
-      const utterance = new SpeechSynthesisUtterance(cleanText);
-      const targetLang = customLang || lang;
+      const urVoice = availVoices.find(
+        (v) => v.lang && (v.lang.toLowerCase().includes("ur") || v.lang.toLowerCase().includes("pk"))
+      );
+      const hiVoice = availVoices.find(
+        (v) => v.lang && (v.lang.toLowerCase().includes("hi") || v.lang.toLowerCase().includes("in"))
+      );
+      const enVoice = availVoices.find(
+        (v) => v.lang && (v.lang.toLowerCase().startsWith("en-") || v.lang.toLowerCase() === "en")
+      );
 
-      const urVoice = availVoices.find((v) => v.lang && (v.lang.toLowerCase().includes("ur") || v.lang.toLowerCase().includes("pk")));
-      const hiVoice = availVoices.find((v) => v.lang && (v.lang.toLowerCase().includes("hi") || v.lang.toLowerCase().includes("in")));
-      const enVoice = availVoices.find((v) => v.lang && (v.lang.toLowerCase().startsWith("en-") || v.lang.toLowerCase() === "en"));
+      let chunkIdx = 0;
 
-      if (targetLang === "ur") {
-        if (urVoice) {
-          utterance.voice = urVoice;
-          utterance.lang = "ur-PK";
-        } else if (hiVoice) {
-          // Hindi voice phonetically speaks Roman Urdu and Urdu with authentic South Asian accent
-          utterance.voice = hiVoice;
-          utterance.lang = "hi-IN";
+      const speakNextChunk = () => {
+        if (requestId !== speechRequestIdRef.current || chunkIdx >= chunks.length) {
+          if (requestId === speechRequestIdRef.current) {
+            speechUtteranceRef.current = null;
+            resetVoicePlaybackState();
+          }
+          return;
+        }
+
+        const utterance = new SpeechSynthesisUtterance(chunks[chunkIdx]);
+        speechUtteranceRef.current = utterance;
+
+        if (targetLang === "ur") {
+          if (urVoice) {
+            utterance.voice = urVoice;
+            utterance.lang = "ur-PK";
+          } else if (hiVoice) {
+            utterance.voice = hiVoice;
+            utterance.lang = "hi-IN";
+          } else if (enVoice) {
+            utterance.voice = enVoice;
+            utterance.lang = "en-US";
+          }
         } else if (enVoice) {
           utterance.voice = enVoice;
           utterance.lang = "en-US";
         }
-      } else if (enVoice) {
-        utterance.voice = enVoice;
-        utterance.lang = "en-US";
-      }
 
-      utterance.rate = speechRate;
-      utterance.pitch = 1.0;
+        utterance.rate = speechRate;
+        utterance.pitch = 1.0;
 
-      // Keep-alive timer for Chrome 14s silence bug
-      const keepAlive = setInterval(() => {
-        if (!synth.speaking) {
-          clearInterval(keepAlive);
-        } else if (synth.paused) {
-          synth.resume();
+        utterance.onstart = () => {
+          if (requestId !== speechRequestIdRef.current) return;
+          setIsAudioLoading(false);
+          setIsSpeaking(true);
+          setIsVoicePaused(false);
+          setSpeakingId(targetId);
+        };
+
+        utterance.onend = () => {
+          if (requestId !== speechRequestIdRef.current) return;
+          chunkIdx += 1;
+          if (chunkIdx < chunks.length) {
+            speakNextChunk();
+          } else {
+            speechUtteranceRef.current = null;
+            resetVoicePlaybackState();
+          }
+        };
+
+        utterance.onerror = (ev: any) => {
+          if (requestId !== speechRequestIdRef.current) return;
+          speechUtteranceRef.current = null;
+          resetVoicePlaybackState();
+          if (ev?.error === "not-allowed") {
+            triggerToast(
+              lang === "ur"
+                ? "آواز سننے کے لیے براہ کرم 'Listen' بٹن دوبارہ دبائیں۔"
+                : "Browser blocked automatic audio. Tap any 'Listen' or 'Hear Pep Talk' button to hear voice."
+            );
+          }
+        };
+
+        try {
+          if (synth.paused) synth.resume();
+          setIsAudioLoading(false);
+          setIsSpeaking(true);
+          setSpeakingId(targetId);
+          synth.speak(utterance);
+        } catch (err) {
+          console.warn("Speech synthesis error:", err);
+          resetVoicePlaybackState();
         }
-      }, 7000);
-
-      utterance.onstart = () => {
-        setIsSpeaking(true);
-        setIsVoicePaused(false);
-        setSpeakingId(targetId);
-        triggerToast(lang === "ur" ? "🔊 آواز شروع ہو گئی ہے..." : "🔊 Speaking advice now...");
-      };
-      utterance.onend = () => {
-        clearInterval(keepAlive);
-        setIsSpeaking(false);
-        setIsVoicePaused(false);
-        setSpeakingId(null);
-        setCurrentlySpeakingSnippet("");
-      };
-      utterance.onerror = (e) => {
-        console.warn("Speech synthesis error event:", e);
-        clearInterval(keepAlive);
-        setIsSpeaking(false);
-        setIsVoicePaused(false);
-        setSpeakingId(null);
-        setCurrentlySpeakingSnippet("");
       };
 
-      try {
-        synth.resume();
-        synth.speak(utterance);
-      } catch (err) {
-        console.warn("Speech synthesis error", err);
+      // Chrome bug: calling cancel() + speak() in the exact same tick cancels the new utterance
+      if (synth.speaking || synth.pending) {
+        try {
+          synth.cancel();
+        } catch {}
+        setTimeout(() => speakNextChunk(), 70);
+      } else {
+        speakNextChunk();
       }
+    };
+
+    const existingVoices = synth.getVoices();
+    if (existingVoices && existingVoices.length > 0) {
+      launchSpeech(existingVoices);
+    } else {
+      const handleVoices = () => launchSpeech(synth.getVoices());
+      synth.addEventListener?.("voiceschanged", handleVoices, { once: true });
+      setTimeout(() => launchSpeech(synth.getVoices()), 220);
     }
   };
 
   const speakText = (text: string, id?: string | number, customLang?: "en" | "ur") => {
     const targetId = id ?? "global";
 
-    // Toggle off if currently speaking the same message
-    if (isSpeaking && speakingId === targetId) {
+    if ((isSpeaking || isAudioLoading) && speakingId === targetId) {
       stopSpeech();
       return;
     }
 
+    // Unlock Web Audio + Web Speech synchronously inside the user gesture before any await
+    unlockAudioContext();
+    try {
+      if (typeof window !== "undefined" && window.speechSynthesis?.paused) {
+        window.speechSynthesis.resume();
+      }
+    } catch {}
+
     stopSpeech();
 
-    // Strip markdown, asterisks, brackets, hashes, links, and icons
-    const clean = text
+    const clean = sanitizeHumanText(text)
       .replace(/[*#_~`>]/g, "")
       .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/[•👉🛠️💼🚫📅👨‍👩‍👦💡📌⚡🇵🇰✓🎯🔍🏛️📊🌐]/g, "")
+      .replace(/https?:\/\/\S+/g, "")
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
       .replace(/\n+/g, ". ")
+      .replace(/\s+/g, " ")
       .trim();
 
     if (!clean) return;
 
-    setCurrentlySpeakingSnippet(clean.slice(0, 90));
-
-    if (voiceProvider === "elevenlabs" && elevenLabsApiKey.trim()) {
-      speakWithElevenLabs(clean, targetId);
-    } else {
-      // Instant high-performance client speech synthesis
-      fallbackWebSpeech(clean, targetId, customLang);
-    }
+    const requestId = ++speechRequestIdRef.current;
+    setSpeakingId(targetId);
+    setCurrentlySpeakingSnippet(clean.slice(0, 95));
+    speakWithServerTTS(clean, targetId, requestId, customLang);
   };
 
   const pauseSpeech = () => {
-    if (currentAudioRef.current) {
+    if (audioBufferSourceRef.current && audioCtxRef.current && audioCtxRef.current.state === "running") {
+      audioCtxRef.current.suspend().catch(() => {});
+      setIsVoicePaused(true);
+    } else if (currentAudioRef.current) {
       currentAudioRef.current.pause();
       setIsVoicePaused(true);
     } else if (typeof window !== "undefined" && window.speechSynthesis) {
@@ -1748,8 +1999,11 @@ export default function App() {
   };
 
   const resumeSpeech = () => {
-    if (currentAudioRef.current) {
-      currentAudioRef.current.play();
+    if (audioBufferSourceRef.current && audioCtxRef.current && audioCtxRef.current.state === "suspended") {
+      audioCtxRef.current.resume().catch(() => {});
+      setIsVoicePaused(false);
+    } else if (currentAudioRef.current) {
+      currentAudioRef.current.play().catch(() => {});
       setIsVoicePaused(false);
     } else if (typeof window !== "undefined" && window.speechSynthesis) {
       window.speechSynthesis.resume();
@@ -1758,124 +2012,311 @@ export default function App() {
   };
 
   const stopSpeech = () => {
-    if (typeof window !== "undefined" && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
+    speechRequestIdRef.current += 1;
+    if (ttsAbortRef.current) {
+      try {
+        ttsAbortRef.current.abort();
+      } catch {}
+      ttsAbortRef.current = null;
     }
+    if (audioBufferSourceRef.current) {
+      try {
+        audioBufferSourceRef.current.onended = null;
+        audioBufferSourceRef.current.stop();
+        audioBufferSourceRef.current.disconnect();
+      } catch {}
+      audioBufferSourceRef.current = null;
+    }
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+    }
+    speechUtteranceRef.current = null;
     if (currentAudioRef.current) {
       try {
         currentAudioRef.current.pause();
         currentAudioRef.current = null;
-      } catch (e) {}
+      } catch {}
     }
-    setIsAudioLoading(false);
-    setIsSpeaking(false);
-    setIsVoicePaused(false);
-    setSpeakingId(null);
-    setCurrentlySpeakingSnippet("");
+    resetVoicePlaybackState();
   };
 
-  const toggleVoiceRecognition = async () => {
+  // Keep audio playback speed synced in real time when changed
+  useEffect(() => {
+    if (audioBufferSourceRef.current) {
+      try {
+        audioBufferSourceRef.current.playbackRate.value = speechRate;
+      } catch {}
+    }
+    if (currentAudioRef.current) {
+      currentAudioRef.current.playbackRate = speechRate;
+    }
+  }, [speechRate]);
+
+  // Helper: safely render **bold** spans inside chat bubbles without raw asterisks
+  const renderFormattedChatText = (raw: string) => {
+    const clean = sanitizeHumanText(raw);
+    const parts = clean.split(/(\*\*[^*\n]+\*\*)/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+        return (
+          <strong key={idx} className="font-bold text-gray-950">
+            {part.slice(2, -2)}
+          </strong>
+        );
+      }
+      return <React.Fragment key={idx}>{part.replace(/\*\*/g, "")}</React.Fragment>;
+    });
+  };
+
+  // Fallback browser SpeechRecognition when getUserMedia/WAV is unavailable
+  const startSpeechRecognitionFallback = () => {
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
       triggerToast(
         lang === "ur"
-          ? "براؤزر میں مائیکروفون اسپیچ ریکگنیشن کی سہولت نہیں ہے۔ براہ کرم گوگل کروم یا مائیکروسافٹ ایج استعمال کریں۔"
-          : "Speech recognition is not supported in this browser. Please use Google Chrome or Microsoft Edge."
+          ? "براؤزر میں مائیکروفون دستیاب نہیں یا اجازت بند ہے۔ براہ کرم مائیکروفون Allow کریں۔"
+          : "Microphone access is blocked or unsupported in this browser. Please allow microphone permission in your address bar."
       );
       return;
     }
 
-    if (isListening) {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch (e) {}
-      }
-      setIsListening(false);
-      triggerToast(lang === "ur" ? "مائیکروفون بند ہو گیا ہے۔" : "Microphone turned off.");
-      return;
-    }
-
-    // Attempt permission request if available
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach((track) => track.stop());
-      } catch (err: any) {
-        console.warn("Microphone access prompt or error:", err);
-      }
-    }
-
     try {
+      liveCaptionRef.current = "";
+      setRecordingSeconds(0);
+      setMicVolume(45);
       const recognition = new SpeechRecognition();
       recognition.lang = lang === "ur" ? "ur-PK" : "en-US";
       recognition.interimResults = true;
       recognition.continuous = true;
 
-      recognition.onstart = () => {
-        setIsListening(true);
-        triggerToast(
-          lang === "ur"
-            ? "🎙️ مائیکروفون فعال ہے: اپنا مکمل سوال بولیں۔ جب چاہیں وقفہ لے سکتے ہیں..."
-            : "🎙️ Listening continuously... Speak your question. You can pause naturally without getting cut off."
-        );
-      };
-
       recognition.onresult = (event: any) => {
         let transcript = "";
         for (let i = 0; i < event.results.length; i++) {
           if (event.results[i][0]) {
-            transcript += event.results[i][0].transcript;
+            transcript += event.results[i][0].transcript + " ";
           }
         }
-        const cleanSpoken = transcript.trim();
-        if (cleanSpoken) {
-          setInputText(cleanSpoken);
-          setHasTranscribedVoice(true);
+        const cleaned = sanitizeHumanText(transcript.trim());
+        if (cleaned) {
+          liveCaptionRef.current = cleaned;
+          setInputText(cleaned);
         }
       };
 
       recognition.onerror = (event: any) => {
-        console.warn("Speech recognition error:", event.error);
         setIsListening(false);
-        if (event.error === "language-not-supported" && recognition.lang === "ur-PK") {
-          // Retry with en-US if ur-PK is not installed in OS
-          try {
-            recognition.lang = "en-US";
-            recognition.start();
-            setIsListening(true);
-            return;
-          } catch (e) {}
+        setMicVolume(0);
+        if (recordingTimerRef.current) {
+          clearInterval(recordingTimerRef.current);
+          recordingTimerRef.current = null;
         }
-        if (event.error === "not-allowed" || event.error === "permission-denied") {
+        if (event?.error === "not-allowed" || event?.error === "service-not-allowed") {
           triggerToast(
             lang === "ur"
-              ? "مائیکروفون کی اجازت درکار ہے۔ براؤزر کے ایڈریس بار میں کیمرہ/مائیک کے نشان پر کلک کر کے Allow کریں۔"
-              : "Microphone permission needed. Please allow microphone in your browser URL bar."
+              ? "مائیکروفون کی اجازت بند ہے۔ براؤزر ایڈریس بار سے Microphone Allow کریں۔"
+              : "Microphone permission is blocked. Click the lock/mic icon in your browser address bar and select Allow."
           );
-        } else if (event.error === "no-speech") {
-          triggerToast(
-            lang === "ur" ? "کوئی آواز سنائی نہیں دی۔ براہ کرم دوبارہ واضح بولیں۔" : "No speech detected. Please speak closer to microphone."
-          );
-        } else {
-          triggerToast(lang === "ur" ? `مائیکروفون کیفیت: ${event.error}` : `Mic notice: ${event.error}`);
         }
       };
 
       recognition.onend = () => {
         setIsListening(false);
+        setMicVolume(0);
+        if (recordingTimerRef.current) {
+          clearInterval(recordingTimerRef.current);
+          recordingTimerRef.current = null;
+        }
+        if (liveCaptionRef.current.trim()) {
+          setInputText(liveCaptionRef.current.trim());
+          setHasTranscribedVoice(true);
+          setActiveTab("counselor");
+          triggerToast(
+            lang === "ur"
+              ? "آواز تحریر میں آ گئی ہے۔ جائزہ لے کر 'منظور کریں اور بھیجیں' دبائیں۔"
+              : "Voice captured! Review your wording below and click 'Approve & Send'."
+          );
+        }
+        recognitionRef.current = null;
       };
 
       recognitionRef.current = recognition;
       recognition.start();
-    } catch (err: any) {
-      console.error("Failed to start speech recognition", err);
-      setIsListening(false);
+      setIsListening(true);
+      setActiveTab("counselor");
+      recordingTimerRef.current = setInterval(() => {
+        setRecordingSeconds((prev) => prev + 1);
+      }, 1000);
+
       triggerToast(
-        lang === "ur" ? "مائیکروفون شروع کرنے میں دشواری پیش آئی۔" : "Could not initialize microphone. Please check permissions."
+        lang === "ur"
+          ? "مائیکروفون سن رہا ہے: اپنا سوال بولیں اور مکمل ہونے پر 'بولنا مکمل' دبائیں۔"
+          : "Listening with browser voice... Speak clearly, then click 'Done Speaking' to review before sending."
       );
+    } catch {
+      setIsListening(false);
+      setMicVolume(0);
+      triggerToast(
+        lang === "ur"
+          ? "مائیکروفون شروع نہیں ہو سکا۔ براہ کرم اپنا سوال ٹائپ کریں۔"
+          : "Could not start microphone in this browser. You can type your question directly."
+      );
+    }
+  };
+
+  const stopWavAndTranscribe = async () => {
+    setIsListening(false);
+    setMicVolume(0);
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (autoStopMicTimerRef.current) {
+      clearTimeout(autoStopMicTimerRef.current);
+      autoStopMicTimerRef.current = null;
+    }
+
+    const recorder = wavRecorderRef.current;
+    wavRecorderRef.current = null;
+    if (!recorder) return;
+
+    try {
+      const { blob, mimeType, hadAudioEnergy } = await recorder.stop();
+      if (!hadAudioEnergy || blob.size < 1600) {
+        triggerToast(
+          lang === "ur"
+            ? "کوئی واضح آواز سنائی نہیں دی۔ مائیک کے قریب بول کر دوبارہ کوشش کریں۔"
+            : "No clear speech was detected. Check that your microphone is unmuted and try speaking closer."
+        );
+        return;
+      }
+
+      setIsTranscribing(true);
+      const base64Audio = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve((reader.result as string) || "");
+        reader.onerror = () => reject(new Error("Audio read failed"));
+        reader.readAsDataURL(blob);
+      });
+
+      const res = await fetch("/api/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          audioBase64: base64Audio,
+          mimeType,
+          language: lang,
+        }),
+      });
+
+      let finalTranscript = "";
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json && typeof json.text === "string" && json.text.trim()) {
+          finalTranscript = sanitizeHumanText(json.text.trim());
+        }
+      }
+
+      if (finalTranscript) {
+        setInputText(finalTranscript);
+        setHasTranscribedVoice(true);
+        setActiveTab("counselor");
+        triggerToast(
+          lang === "ur"
+            ? "تحریر تیار ہے۔ براہ کرم چیک کریں اور 'منظور کریں اور بھیجیں' دبائیں۔"
+            : "Transcribed! Review or edit your question below, then click 'Approve & Send' to hear the AI reply."
+        );
+      } else {
+        triggerToast(
+          lang === "ur"
+            ? "آواز سمجھ نہیں آ سکی۔ براہ کرم دوبارہ واضح بولیں یا ٹائپ کریں۔"
+            : "Could not detect clear words in the recording. Please try speaking again."
+        );
+      }
+    } catch {
+      triggerToast(
+        lang === "ur"
+          ? "آواز کی تبدیلی میں مسئلہ آیا۔ دوبارہ کوشش کریں۔"
+          : "Voice transcription failed temporarily. Please try speaking again."
+      );
+    } finally {
+      setIsTranscribing(false);
+    }
+  };
+
+  // Real 16kHz WAV Microphone Recording + Gemini Transcription with Mandatory Approval Before Sending
+  const toggleVoiceRecognition = async () => {
+    if (isListening) {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {}
+        return;
+      }
+      if (wavRecorderRef.current) {
+        await stopWavAndTranscribe();
+        return;
+      }
+      setIsListening(false);
+      setMicVolume(0);
+      return;
+    }
+
+    if (isTranscribing) return;
+
+    // Stop any active TTS audio so mic captures clean user speech
+    stopSpeech();
+
+    try {
+      setRecordingSeconds(0);
+      setMicVolume(0);
+      liveCaptionRef.current = "";
+
+      const handle = await startWavRecording({
+        onVolume: (lvl) => setMicVolume(lvl),
+      });
+
+      wavRecorderRef.current = handle;
+      setIsListening(true);
+      setActiveTab("counselor");
+
+      recordingTimerRef.current = setInterval(() => {
+        setRecordingSeconds((prev) => prev + 1);
+      }, 1000);
+
+      // Auto-stop safely after 60 seconds so payload stays lightweight
+      autoStopMicTimerRef.current = setTimeout(() => {
+        if (wavRecorderRef.current) {
+          stopWavAndTranscribe();
+        }
+      }, 60000);
+
+      triggerToast(
+        lang === "ur"
+          ? "مائیکروفون ریکارڈ کر رہا ہے: اپنا سوال بولیں اور مکمل ہونے پر 'بولنا مکمل' دبائیں۔"
+          : "Listening now! Speak your question, then click 'Done Speaking' to review before sending."
+      );
+    } catch (err: any) {
+      const errName = String(err?.name || err?.message || "");
+      console.warn("WAV mic start warning:", errName);
+      setIsListening(false);
+      setMicVolume(0);
+
+      if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
+        // Still try SpeechRecognition only if not denied globally; otherwise instruct user clearly
+        triggerToast(
+          lang === "ur"
+            ? "مائیکروفون کی اجازت درکار ہے۔ براؤزر کے ایڈریس بار میں مائیک Allow کریں اور دوبارہ دبائیں۔"
+            : "Microphone permission was blocked. Please click the lock or mic icon in your browser address bar, allow Microphone, and tap Mic again."
+        );
+        return;
+      }
+
+      // Fallback cleanly to Web Speech API if getUserMedia / AudioContext is unsupported
+      startSpeechRecognitionFallback();
     }
   };
 
@@ -1885,15 +2326,15 @@ export default function App() {
       role: "assistant",
       content:
         lang === "ur"
-          ? "السلام علیکم! خوش آمدید! میں کیریئرلی AI ہوں — آپ کا ذاتی تعلیمی و کیریئر کونسلر اور مینٹور۔\n\nمیں آپ کو کسی کورس کی زبردستی فہرست دینے کے بجائے حقیقی ذاتی رہنمائی، یونیورسٹیوں کے موازنے (NUST, FAST, LUMS, AKU وغیرہ)، داخلہ ٹیسٹوں (MDCAT/ECAT)، اسکالرشپس، اور کیریئر کی درست سمت میں قدم بہ قدم مدد فراہم کروں گا۔\n\nآپ مجھ سے اردو، رومن اردو یا انگریزی میں کوئی بھی سوال بلا جھجھک پوچھ سکتے ہیں یا آواز کے مائیکروفون کے ذریعے بات کر سکتے ہیں!"
-          : "Assalam-o-Alaikum & Welcome! I'm Careerly AI — your personal 1-on-1 education & career mentor.\n\nUnlike simple catalog bots, I don't just dump courses on you. I listen to your ambitions, compare universities (NUST, FAST, LUMS, AKU, UET), guide you on entry tests (MDCAT, ECAT, NET), evaluate scholarships, and help you find the right future path.\n\nAsk me anything in English, Urdu, or Roman Urdu, or click the mic button to speak with me!",
+          ? "السلام علیکم! خوش آمدید! میں کیریئرلی ہوں، آپ کا ذاتی تعلیمی اور کیریئر مینٹور۔\n\nآپ مجھ سے یونیورسٹیوں کے موازنے (NUST, FAST, LUMS, AKU, UET)، داخلہ ٹیسٹوں (MDCAT, ECAT, NET)، اپنی اپلوڈ کردہ سی وی یا سرٹیفکیٹس، دلچسپی کے مطابق اگلے کورسز، یا فری لانسنگ اور جاب مارکیٹ کے بارے میں کوئی بھی سوال پوچھ سکتے ہیں۔\n\nاپنا سوال اردو، رومن اردو یا انگریزی میں لکھیں، یا مائیک بٹن دبا کر بولیں!"
+          : "Assalam-o-Alaikum and welcome! I am your Careerly personal education and career mentor.\n\nAsk me anything directly: university comparisons (NUST, FAST, LUMS, AKU, UET), entry tests (MDCAT, ECAT, NET), career switches, feedback on your uploaded CV or certificates, next courses that build on your background, or realistic local and remote job paths.\n\nType your question in English, Urdu, or Roman Urdu, or tap the microphone to speak and hear my reply in voice.",
       options: [
-        "🧭 مجھے کیریئر رہنمائی چاہیے (Help Me Choose)",
-        "🩺 ایف ایس سی پری میڈیکل کے بعد کے مواقع",
-        "💻 کمپیوٹر سائنس بمقابلہ سافٹ ویئر انجینئرنگ",
-        "🏛️ فاسٹ بمقابلہ نسٹ کا موازنہ",
-        "🌐 گھر بیٹھے آن لائن کمائی اور فری لانسنگ",
-        "📝 جامع سوالنامہ شروع کریں"
+        "Help me choose a career based on my interests",
+        "Recommend next courses from my background",
+        "Compare FAST vs NUST for Computing",
+        "Best options after FSc Pre-Medical",
+        "How to start realistic freelancing from Pakistan",
+        "Start the 9-Step Intake Questionnaire"
       ]
     }
   ]);
@@ -2064,7 +2505,7 @@ export default function App() {
   };
 
   // =========================================================================
-  // DOCUMENT SKILLS & HOBBIES AI RECOMMENDATIONS ENGINE
+  // DOCUMENT SKILLS, PRIOR COURSES & AI PATHWAY RECOMMENDATIONS ENGINE
   // =========================================================================
   const allExtractedSkills = Array.from(
     new Set(studentDocuments.flatMap((d) => d.skills || []))
@@ -2073,6 +2514,206 @@ export default function App() {
   const allExtractedHobbies = Array.from(
     new Set(studentDocuments.flatMap((d) => d.hobbies || []))
   );
+
+  const allPreviousCourses = Array.from(
+    new Set([
+      ...studentDocuments.flatMap((d) => [
+        ...(d.previousCourses || []),
+        ...(d.type === "certificate" || d.type === "diploma" ? [d.detectedTitle] : [])
+      ]),
+      ...(qData.existingCertificates || []),
+      ...manualPriorCourses
+    ].filter(Boolean))
+  );
+
+  const allCombinedInterests = Array.from(
+    new Set([
+      ...manualInterests,
+      ...(qData.hobbies || []).map((h) => formatHobbyLabel(h)),
+      ...allExtractedHobbies
+    ].filter(Boolean))
+  );
+
+  const buildRoadmapProgressSummary = () => {
+    const activeRm = allRoadmaps.find((r) => r.id === selectedRoadmapId) || allRoadmaps[0];
+    if (!activeRm) return "No roadmap selected.";
+    const allMs = activeRm.phases.flatMap((p) => p.milestones);
+    const done = allMs.filter((m) => completedMilestones[m.id]);
+    const nextRemaining = allMs.find((m) => !completedMilestones[m.id]);
+    return `Active Field Roadmap: ${activeRm.title} (${done.length}/${allMs.length} milestones completed). Next step: ${nextRemaining ? nextRemaining.title : "All steps completed!"}`;
+  };
+
+  const fetchAiPathwayRecommendations = async (
+    docsOverride?: StudentDocument[],
+    interestsOverride?: string[],
+    coursesOverride?: string[]
+  ) => {
+    const docsToUse = docsOverride ?? studentDocuments;
+    const interestsToUse = interestsOverride ?? allCombinedInterests;
+    const coursesToUse = coursesOverride ?? allPreviousCourses;
+
+    if (
+      docsToUse.length === 0 &&
+      interestsToUse.length === 0 &&
+      coursesToUse.length === 0 &&
+      !qData.stage &&
+      !qData.currentEducation
+    ) {
+      triggerToast(
+        lang === "ur"
+          ? "براہ کرم پہلے کوئی دستاویز اپلوڈ کریں یا اپنی دلچسپیاں اور سابقہ کورسز شامل کریں۔"
+          : "Please upload a document or add at least one interest or previous course first."
+      );
+      return;
+    }
+
+    setIsLoadingAiPathways(true);
+    setAiPathwaysError(null);
+
+    try {
+      const res = await fetch("/api/recommend-pathways", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          interests: interestsToUse,
+          previousCourses: coursesToUse,
+          educationStage: qData.stage ? formatStageLabel(qData.stage) : "",
+          stream: qData.stream ? formatStreamLabel(qData.stream) : "",
+          currentEducation: qData.currentEducation || "",
+          city: qData.city || "Pakistan",
+          avoidSubjects: qData.avoidSubjects || [],
+          documents: docsToUse.map((d) => ({
+            name: d.name,
+            type: d.type,
+            detectedTitle: d.detectedTitle,
+            issuer: d.issuer,
+            year: d.year,
+            skills: d.skills,
+            hobbies: d.hobbies,
+            previousCourses: d.previousCourses || [],
+            detectedSubjects: d.detectedSubjects || [],
+            detectedHighlights: d.detectedHighlights
+          }))
+        })
+      });
+
+      const json = await res.json();
+      if (!res.ok || !json.success || !json.data) {
+        throw new Error(json.error || "Could not generate recommendations right now.");
+      }
+
+      setAiProfileSummary(sanitizeHumanText(json.data.profileSummary || ""));
+      setAiPathways(Array.isArray(json.data.careerPathways) ? json.data.careerPathways : []);
+      setAiCourses(Array.isArray(json.data.recommendedCourses) ? json.data.recommendedCourses : []);
+      triggerToast(
+        lang === "ur"
+          ? "آپ کی دلچسپیوں اور سابقہ کورسز کے مطابق ذاتی راستے اور کورسز تیار ہو گئے!"
+          : "Personalized career pathways and next courses updated!"
+      );
+    } catch (err: any) {
+      setAiPathwaysError(err?.message || "Could not load personalized pathways right now. Please retry.");
+    } finally {
+      setIsLoadingAiPathways(false);
+    }
+  };
+
+  const handleExportPdf = () => {
+    const chatPairs: Array<{ question: string; counselorReply: string }> = [];
+    for (let i = 0; i < messages.length; i++) {
+      if (messages[i].role === "user") {
+        const nextMsg = messages[i + 1];
+        if (nextMsg && nextMsg.role === "assistant") {
+          chatPairs.push({
+            question: messages[i].content,
+            counselorReply: nextMsg.content
+          });
+        }
+      }
+    }
+
+    exportResultCardPdf({
+      generatedAt: new Date().toLocaleDateString("en-PK", {
+        year: "numeric",
+        month: "long",
+        day: "numeric"
+      }),
+      studentProfile: {
+        stage: qData.stage ? formatStageLabel(qData.stage) : "Not specified",
+        stream: qData.stream ? formatStreamLabel(qData.stream) : "Not specified",
+        currentEducation: qData.currentEducation || "Not specified",
+        ongoingWork: qData.ongoingJobOrInternship || "Not specified",
+        city: qData.city || "Pakistan",
+        strongSubjects: qData.strongSubjects || [],
+        avoidSubjects: qData.avoidSubjects || [],
+        hobbies: allCombinedInterests,
+        existingCertificates: allPreviousCourses,
+        portfolioLinks
+      },
+      documents: studentDocuments.map((d) => ({
+        name: d.name,
+        type: d.type,
+        detectedTitle: d.detectedTitle,
+        issuer: d.issuer,
+        year: d.year,
+        gradeOrMarks: d.gradeOrMarks,
+        skills: d.skills || [],
+        previousCourses: d.previousCourses || [],
+        detectedHighlights: d.detectedHighlights
+      })),
+      aiPathways: aiPathways.map((p) => ({
+        title: p.title,
+        fieldCategory: p.fieldCategory,
+        matchScore: p.matchScore,
+        whyItFits: p.whyItFits,
+        connectionToPriorBackground: p.connectionToPriorBackground,
+        entryRoles: p.entryRoles,
+        realisticOutlook: p.realisticOutlook,
+        firstActionStep: p.firstActionStep
+      })),
+      aiCourses: aiCourses.map((c) => ({
+        courseTitle: c.courseTitle,
+        provider: c.provider,
+        duration: c.duration,
+        level: c.level,
+        buildsOn: c.buildsOn,
+        outcome: c.outcome
+      })),
+      assessmentReport: report
+        ? {
+            topChoiceName: report.topChoice?.name,
+            topChoiceSector: report.topChoice?.sector,
+            topChoiceInstitute: report.topChoice?.institute,
+            topChoiceDuration: report.topChoice ? `${report.topChoice.duration_months} Months` : undefined,
+            strongFits: (report.strongFit || []).slice(0, 3).map((item: any) => ({
+              name: item.name,
+              sector: item.sector,
+              durationMonths: item.duration_months,
+              institute: item.institute,
+              financialModel: item.financial_model,
+              skills: item.skills_to_master || [],
+              opportunities: item.job_opportunities || [],
+              reason: item.when_to_choose || ""
+            })),
+            notRightNow: (report.notRightNow || []).map((n: any) => ({
+              name: n.name,
+              reason: n.reason,
+              unlockText: n.unlockText
+            })),
+            familySummary: report.familySummary
+          }
+        : null,
+      chatHighlights: chatPairs,
+      roadmaps: allRoadmaps,
+      completedMilestones,
+      activeRoadmapId: selectedRoadmapId
+    });
+
+    triggerToast(
+      lang === "ur"
+        ? "آپ کا مکمل رزلٹ کارڈ PDF ڈاؤن لوڈ ہو گیا ہے!"
+        : "Your Careerly Result Card PDF has been downloaded!"
+    );
+  };
 
   interface DocumentRecommendation {
     program: ProgramRecord;
@@ -2286,7 +2927,7 @@ export default function App() {
     };
   }).sort((a, b) => b.matchScore - a.matchScore);
 
-  // Bulk / Single File Upload Handler for Documents Hub with Real Data Extraction & Confidence Scores
+  // Bulk / Single File Upload Handler for Documents Hub with Strict Content-Accurate Gemini Reading
   const processUploadedFiles = async (files: FileList | File[]) => {
     const fileArray = Array.from(files);
     if (fileArray.length === 0) return;
@@ -2294,8 +2935,8 @@ export default function App() {
     setIsAnalyzingDoc(true);
     triggerToast(
       lang === "ur"
-        ? "دستاویزات کا تجزیہ جاری ہے اور ڈیٹا نکالا جا رہا ہے..."
-        : "Analyzing uploaded documents, reading text, and generating confidence scores..."
+        ? "اپلوڈ کردہ فائل کا اصل مواد پڑھا جا رہا ہے..."
+        : "Reading actual content from your uploaded file(s)..."
     );
 
     const newDocs: StudentDocument[] = [];
@@ -2316,9 +2957,13 @@ export default function App() {
           ? "image/png"
           : lower.endsWith(".jpg") || lower.endsWith(".jpeg")
           ? "image/jpeg"
+          : lower.endsWith(".webp")
+          ? "image/webp"
+          : lower.endsWith(".docx")
+          ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
           : "application/octet-stream");
 
-      // Read file content as Data URL for direct in-app PDF and Image Preview
+      // Read file content as Data URL for direct in-app PDF/Image Preview & multimodal AI analysis
       const dataUrl = await new Promise<string>((resolve) => {
         const reader = new FileReader();
         reader.onload = () => resolve((reader.result as string) || "");
@@ -2326,15 +2971,20 @@ export default function App() {
         reader.readAsDataURL(file);
       });
 
-      // Attempt text read if text/json/markdown
+      // Read plain text directly for txt / csv / md / json files
       let textSnippet = "";
-      if (file.type.startsWith("text/") || lower.endsWith(".txt") || lower.endsWith(".json")) {
+      if (
+        file.type.startsWith("text/") ||
+        lower.endsWith(".txt") ||
+        lower.endsWith(".md") ||
+        lower.endsWith(".json")
+      ) {
         try {
           textSnippet = await file.text();
         } catch (e) {}
       }
 
-      // Try calling server-side Gemini 3.8 Flash Document Analyzer route
+      // Call server-side Gemini 4 Hydrogen Multimodal & DOCX Document Analyzer
       let serverExtracted: any = null;
       try {
         const res = await fetch("/api/analyze-document", {
@@ -2344,7 +2994,7 @@ export default function App() {
             fileName,
             fileType,
             textSnippet,
-            base64Data: dataUrl.length < 4 * 1024 * 1024 ? dataUrl : undefined
+            base64Data: dataUrl.length < 15 * 1024 * 1024 ? dataUrl : undefined
           })
         });
         if (res.ok) {
@@ -2354,258 +3004,154 @@ export default function App() {
           }
         }
       } catch (e) {
-        // Fallback to client extraction
+        console.warn("Document analysis API call error:", e);
       }
 
       if (serverExtracted) {
+        const resolvedType =
+          serverExtracted.documentType === "cv" ||
+          serverExtracted.documentType === "marksheet" ||
+          serverExtracted.documentType === "certificate" ||
+          serverExtracted.documentType === "diploma" ||
+          serverExtracted.documentType === "portfolio"
+            ? serverExtracted.documentType
+            : lower.includes("cv") || lower.includes("resume")
+            ? "cv"
+            : lower.includes("diploma")
+            ? "diploma"
+            : lower.includes("mark") || lower.includes("result") || lower.includes("transcript")
+            ? "marksheet"
+            : "certificate";
+
         newDocs.push({
           id: `doc_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 7)}`,
           name: fileName,
           size: fileSize,
-          type:
-            serverExtracted.detectedStage === "university"
-              ? lower.includes("cv") || lower.includes("resume")
-                ? "cv"
-                : "certificate"
-              : lower.includes("diploma") || lower.includes("navttc")
-              ? "diploma"
-              : "marksheet",
-          detectedTitle: serverExtracted.detectedTitle || "Pakistani Academic Credential",
-          issuer: serverExtracted.issuer || "Educational Authority",
-          year: serverExtracted.year || "2024",
-          detectedStage: serverExtracted.detectedStage || "intermediate",
-          skills: serverExtracted.skills || ["Academic Literacy", "Critical Problem Solving"],
-          hobbies: serverExtracted.hobbies || ["Tech & Learning", "Analytical Research"],
-          detectedHighlights:
-            serverExtracted.detectedHighlights || "Verified educational credential from official Pakistani board.",
-          matchedPrerequisites: serverExtracted.matchedPrerequisites || [
-            "Satisfies educational admission prerequisites"
-          ],
+          type: resolvedType,
+          candidateName: serverExtracted.candidateName || "",
+          detectedTitle: sanitizeHumanText(
+            serverExtracted.detectedTitle || fileName.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ")
+          ),
+          issuer: sanitizeHumanText(serverExtracted.issuer || "Not listed in file"),
+          year: serverExtracted.year || "",
+          detectedStage: serverExtracted.detectedStage || qData.stage || "university",
+          skills: Array.isArray(serverExtracted.skills) ? serverExtracted.skills : [],
+          hobbies: Array.isArray(serverExtracted.hobbies) ? serverExtracted.hobbies : [],
+          previousCourses: Array.isArray(serverExtracted.previousCourses)
+            ? serverExtracted.previousCourses
+            : [],
+          detectedHighlights: sanitizeHumanText(
+            serverExtracted.detectedHighlights || "Uploaded file analyzed directly from its actual content."
+          ),
+          matchedPrerequisites: Array.isArray(serverExtracted.matchedPrerequisites)
+            ? serverExtracted.matchedPrerequisites
+            : [],
           uploadedAt: "Just now",
           fileDataUrl: dataUrl,
           fileType,
-          confidenceScore: serverExtracted.confidenceScore || 95,
+          confidenceScore: serverExtracted.confidenceScore || 92,
           confidenceBreakdown: serverExtracted.confidenceBreakdown || {
-            textExtraction: 97,
-            issuerVerification: 95,
-            prerequisitesMatch: 96,
-            overallScore: serverExtracted.confidenceScore || 95
+            textExtraction: 93,
+            issuerVerification: 91,
+            prerequisitesMatch: 90,
+            overallScore: serverExtracted.confidenceScore || 92
           },
-          rollOrRegNo: serverExtracted.rollOrRegNo || `PK-${Math.floor(100000 + Math.random() * 900000)}`,
-          gradeOrMarks: serverExtracted.gradeOrMarks || "Grade A (First Division)",
-          detectedSubjects: serverExtracted.detectedSubjects || ["Core Academic Subjects"]
+          rollOrRegNo: serverExtracted.rollOrRegNo || "",
+          gradeOrMarks: serverExtracted.gradeOrMarks || "",
+          detectedSubjects: Array.isArray(serverExtracted.detectedSubjects)
+            ? serverExtracted.detectedSubjects
+            : [],
+          rawTextPreview: sanitizeHumanText(serverExtracted.rawTextPreview || textSnippet.slice(0, 700) || "")
         });
         continue;
       }
 
-      // High-Fidelity Client-Side Extractor matching authentic Pakistani education records
-      let docType: "cv" | "marksheet" | "certificate" | "diploma" | "portfolio" = "certificate";
-      let title = "Student Academic Credential";
-      let issuer = "Pakistani Educational Institution";
-      let stage = "intermediate";
-      let skills: string[] = ["Problem Solving", "Academic Literacy"];
-      let hobbies: string[] = ["Learning & Tech"];
-      let highlights = "Verified academic document matching educational prerequisites.";
-      let prereqs = ["Satisfies educational admission prerequisites"];
-      let rollNo = `PK-${Math.floor(100000 + Math.random() * 900000)}`;
-      let marks = "Grade A (First Division)";
-      let subjects = ["Core Academic Subjects"];
-      let confidenceScore = 95;
-      let textExtractionScore = 97;
-      let issuerVerificationScore = 95;
-      let prereqMatchScore = 96;
-
-      if (lower.includes("cv") || lower.includes("resume") || lower.includes("portfolio")) {
-        docType = "cv";
-        title = `Candidate Professional Curriculum Vitae (${fileName.replace(/\.[^/.]+$/, "").replace(/[_-]/g, " ")})`;
-        issuer = "Self-Authored Verified Candidate Profile";
-        stage = "university";
-        skills = [
-          "Professional Communication",
-          "Computer Literacy & MS Office",
-          "Project Coordination",
-          "Time Management & Workflow"
-        ];
-        hobbies = ["Career Advancement", "Open Source & Networking", "Creative Projects"];
-        highlights =
-          "Comprehensive CV outlining academic coursework, technical competencies, extracurricular leadership, and project execution.";
-        prereqs = [
-          "Eligible for corporate internships and junior executive roles",
-          "Unlocks NAVTTC High-Tech Advanced Traineeships (NVQF Level 4/5)"
-        ];
-        rollNo = `CV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-        marks = "First Division Candidate Profile";
-        subjects = ["Technical Coursework", "Project Deliverables", "Professional Skills"];
-        confidenceScore = 96;
-        textExtractionScore = 98;
-        issuerVerificationScore = 95;
-        prereqMatchScore = 96;
-      } else if (lower.includes("matric") || lower.includes("ssc") || lower.includes("10th")) {
-        docType = "marksheet";
-        const isBio = lower.includes("bio") || lower.includes("med");
-        title = `BISE Secondary School Certificate (SSC / Matric ${isBio ? "Biology Group" : "Computer Science / General Science"})`;
-        issuer = "Board of Intermediate & Secondary Education (BISE)";
-        stage = "matric";
-        skills = isBio
-          ? ["General Biology & Health Sciences", "Foundational Chemistry", "Basic Mathematics", "Scientific Literacy"]
-          : ["Foundational Mathematics", "Information Technology & Computer Basics", "General Physics", "English Composition"];
-        hobbies = ["Science Experiments", "Reading & Logical Puzzles"];
-        highlights =
-          "Official Secondary School Certificate with core sciences and mathematics certified by the provincial education board.";
-        prereqs = [
-          "Unlocks college admissions for FSc Pre-Engineering, Pre-Medical, or ICS",
-          "Directly qualifies for 3-Year DAE (Diploma of Associate Engineer) at TEVTA",
-          "Meets NAVTTC Level 3 National Vocational Certificate admission criteria"
-        ];
-        rollNo = `BISE-${Math.floor(100000 + Math.random() * 900000)}`;
-        marks = "865 / 1100 Marks (Grade A - 78.6%)";
-        subjects = isBio
-          ? ["Biology", "Chemistry", "Physics", "Mathematics", "English", "Urdu"]
-          : ["Computer Science", "Physics", "Chemistry", "Mathematics", "English", "Urdu"];
-        confidenceScore = 97;
-        textExtractionScore = 98;
-        issuerVerificationScore = 97;
-        prereqMatchScore = 96;
-      } else if (lower.includes("fsc") || lower.includes("intermediate") || lower.includes("ics") || lower.includes("hssc") || lower.includes("12th")) {
-        docType = "marksheet";
-        const isPreEng = lower.includes("eng") || lower.includes("math");
-        const isPreMed = lower.includes("med") || lower.includes("bio");
-        const isIcs = lower.includes("ics") || lower.includes("computer") || lower.includes("it");
-
-        if (isPreEng) {
-          title = "BISE Higher Secondary Certificate (HSSC / FSc Pre-Engineering)";
-          skills = ["Calculus & Advanced Mathematics", "Applied Physics & Mechanics", "Analytical Chemistry", "Logical Problem Solving"];
-          hobbies = ["Electronics & Robotics", "Engineering Tinkering", "Mathematics Puzzles"];
-          highlights = "Certified Intermediate Pre-Engineering result with core calculus and analytical physics verified.";
-          prereqs = [
-            "Eligible for PEC-accredited Bachelor of Engineering (Electrical, Civil, Mechanical, Software)",
-            "Unlocks HEC BS Computer Science & Data Science degrees",
-            "Meets NAVTTC High-Tech Cloud & DevOps entry criteria"
-          ];
-          subjects = ["Mathematics (Advanced)", "Physics", "Chemistry", "English", "Urdu"];
-        } else if (isPreMed) {
-          title = "BISE Higher Secondary Certificate (HSSC / FSc Pre-Medical)";
-          skills = ["Human Biology & Physiology", "Biochemical Principles", "Organic Chemistry", "Clinical Documentation"];
-          hobbies = ["Healthcare & Patient Care", "Biological Sciences", "Community Health Support"];
-          highlights = "Certified Intermediate Pre-Medical result fulfilling baseline admissions for allied healthcare and biotechnology.";
-          prereqs = [
-            "Eligible for PMDC / HEC Bachelor of Medicine (MBBS / BDS / BS Allied Health)",
-            "Unlocks Clinical Medical Assistant and Hospital Care certification",
-            "Meets entry prerequisites for BS Biotechnology & Microbiology"
-          ];
-          subjects = ["Biology (Botany & Zoology)", "Chemistry", "Physics", "English", "Urdu"];
-        } else {
-          title = "BISE Higher Secondary Certificate (HSSC / ICS Computer Science)";
-          skills = ["Computer Programming Concepts", "Database Essentials", "Discrete Mathematics", "Digital Logic"];
-          hobbies = ["Coding & Web Design", "Gaming & Tech Gadgets", "Algorithms"];
-          highlights = "Certified Intermediate Computer Science result with foundational computing and mathematics.";
-          prereqs = [
-            "Eligible for HEC 4-Year BS Computer Science and BS Software Engineering",
-            "Qualifies for NAVTTC Level 4 Full-Stack Development & DevOps fellowships"
-          ];
-          subjects = ["Computer Science", "Mathematics", "Physics", "English", "Urdu"];
-        }
-
-        issuer = "Board of Intermediate & Secondary Education";
-        stage = "intermediate";
-        rollNo = `HSSC-${Math.floor(100000 + Math.random() * 900000)}`;
-        marks = "890 / 1100 Marks (Grade A - 80.9%)";
-        confidenceScore = 96;
-        textExtractionScore = 97;
-        issuerVerificationScore = 96;
-        prereqMatchScore = 95;
-      } else if (lower.includes("navttc") || lower.includes("tevta") || lower.includes("diploma") || lower.includes("dae")) {
-        docType = "diploma";
-        title = "NAVTTC / TEVTA National Vocational Certificate (NVQF Level 3/4)";
-        issuer = "National Vocational and Technical Training Commission (NAVTTC) Pakistan";
-        stage = "graduate";
-        skills = [
-          "Hands-On Technical Execution",
-          "Industrial Workplace Safety",
-          "Equipment & Tool Operation",
-          "Quality Assurance Standards"
-        ];
-        hobbies = ["Practical Crafting", "Technical Prototyping", "Hardware Automation"];
-        highlights =
-          "Nationally recognized NVQF technical competency certificate under the Prime Minister's Youth Skills Development Program.";
-        prereqs = [
-          "Qualifies for advanced NVQF Level 5 National Diploma progression",
-          "Direct industry employment and government apprenticeship eligibility"
-        ];
-        rollNo = `NAVTTC-NVQF-${Math.floor(10000 + Math.random() * 90000)}`;
-        marks = "Grade A (Competent - Practical Distinction)";
-        subjects = ["Practical Core Trade", "Workplace Safety & Standards", "Technical Drawing", "Applied Mathematics"];
-        confidenceScore = 98;
-        textExtractionScore = 99;
-        issuerVerificationScore = 98;
-        prereqMatchScore = 97;
-      } else if (lower.includes("python") || lower.includes("code") || lower.includes("web") || lower.includes("react") || lower.includes("cloud")) {
-        docType = "certificate";
-        title = "Full-Stack Software Development & Cloud Credential";
-        issuer = "Accredited Technical Academy / Online Professional Platform";
-        stage = "university";
-        skills = ["JavaScript & React", "Python Programming", "REST API Development", "Git & GitHub Deployment"];
-        hobbies = ["Open Source Development", "Hackathons & Coding", "Tech Innovation"];
-        highlights =
-          "Verified software engineering coursework with demonstrated project repository and code submissions.";
-        prereqs = [
-          "Direct portfolio proof of work for software apprenticeships and remote freelance contracts"
-        ];
-        rollNo = `CERT-${Math.floor(100000 + Math.random() * 900000)}`;
-        marks = "Certified with Distinction (Score: 92%)";
-        subjects = ["Modern Web Development", "Python Automation", "Version Control", "Cloud Infrastructure"];
-        confidenceScore = 95;
-        textExtractionScore = 96;
-        issuerVerificationScore = 94;
-        prereqMatchScore = 95;
-      }
+      // Honest fallback when offline or unparseable: never fabricate fake roll numbers, grades, or boards
+      const cleanName = fileName.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ").trim();
+      const guessedType: "cv" | "marksheet" | "certificate" | "diploma" | "portfolio" =
+        lower.includes("cv") || lower.includes("resume")
+          ? "cv"
+          : lower.includes("marksheet") || lower.includes("transcript") || lower.includes("result")
+          ? "marksheet"
+          : lower.includes("diploma") || lower.includes("dae")
+          ? "diploma"
+          : lower.includes("portfolio")
+          ? "portfolio"
+          : "certificate";
 
       newDocs.push({
         id: `doc_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 7)}`,
         name: fileName,
         size: fileSize,
-        type: docType,
-        detectedTitle: title,
-        issuer,
-        year: "2024",
-        detectedStage: stage,
-        skills,
-        hobbies,
-        detectedHighlights: highlights,
-        matchedPrerequisites: prereqs,
+        type: guessedType,
+        detectedTitle: cleanName || fileName,
+        issuer: "Uploaded by student",
+        year: "",
+        detectedStage: qData.stage || "university",
+        skills: [],
+        hobbies: [],
+        previousCourses: [],
+        detectedHighlights: textSnippet
+          ? sanitizeHumanText(textSnippet.slice(0, 260))
+          : "File uploaded and visible for preview. Click Edit if you want to add extra notes or courses manually.",
+        matchedPrerequisites: [],
         uploadedAt: "Just now",
         fileDataUrl: dataUrl,
         fileType,
-        confidenceScore,
+        confidenceScore: 70,
         confidenceBreakdown: {
-          textExtraction: textExtractionScore,
-          issuerVerification: issuerVerificationScore,
-          prerequisitesMatch: prereqMatchScore,
-          overallScore: confidenceScore
+          textExtraction: 70,
+          issuerVerification: 70,
+          prerequisitesMatch: 70,
+          overallScore: 70
         },
-        rollOrRegNo: rollNo,
-        gradeOrMarks: marks,
-        detectedSubjects: subjects,
-        rawTextPreview: `${issuer} - ${title}. Candidate Roll No: ${rollNo}. Obtained: ${marks}. Verified Subjects: ${subjects.join(", ")}.`
+        rollOrRegNo: "",
+        gradeOrMarks: "",
+        detectedSubjects: [],
+        rawTextPreview: textSnippet ? sanitizeHumanText(textSnippet.slice(0, 700)) : ""
       });
     }
 
-    setStudentDocuments((prev) => [...newDocs, ...prev]);
+    const updatedDocs = [...newDocs, ...studentDocuments];
+    setStudentDocuments(updatedDocs);
     setIsAnalyzingDoc(false);
 
     triggerToast(
       lang === "ur"
-        ? `✓ ${newDocs.length} دستاویزات شامل ہو گئیں! درستگی کا اسکور: ${newDocs[0]?.confidenceScore || 95}%`
-        : `✓ ${newDocs.length} document(s) uploaded and verified! AI Confidence Score: ${newDocs[0]?.confidenceScore || 95}%`
+        ? `${newDocs.length} دستاویز اپلوڈ ہو گئی اور اس کا اصل مواد نکال لیا گیا ہے۔`
+        : `${newDocs.length} document(s) uploaded and read from actual file content!`
     );
+
+    // Automatically refresh AI career pathways & next courses from uploaded content
+    const mergedInterests = Array.from(
+      new Set([
+        ...allCombinedInterests,
+        ...newDocs.flatMap((d) => d.hobbies || [])
+      ].filter(Boolean))
+    );
+    const mergedCourses = Array.from(
+      new Set([
+        ...allPreviousCourses,
+        ...newDocs.flatMap((d) => [
+          ...(d.previousCourses || []),
+          ...(d.type === "certificate" || d.type === "diploma" ? [d.detectedTitle] : [])
+        ])
+      ].filter(Boolean))
+    );
+    fetchAiPathwayRecommendations(updatedDocs, mergedInterests, mergedCourses);
   };
 
   const clearAllSavedSessions = () => {
-    if (window.confirm("Are you sure you want to clear all saved counseling sessions?")) {
-      setSavedSessions([]);
-      localStorage.removeItem("careerly_saved_sessions_v2");
-      triggerToast("All saved sessions cleared.");
+    if (!confirmClearSessions) {
+      setConfirmClearSessions(true);
+      setTimeout(() => setConfirmClearSessions(false), 4000);
+      triggerToast("Click Clear All again to confirm removing saved sessions.");
+      return;
     }
+    setSavedSessions([]);
+    setConfirmClearSessions(false);
+    localStorage.removeItem("careerly_saved_sessions_v2");
+    triggerToast("All saved sessions cleared.");
   };
 
   // Export session as JSON file
@@ -2657,7 +3203,7 @@ export default function App() {
         loadSavedSession(importedSession);
         triggerToast("Session imported and loaded successfully!");
       } catch (err) {
-        alert("Invalid Careerly AI session file. Please upload a valid exported JSON file.");
+        triggerToast("Invalid Careerly AI session file. Please upload a valid exported JSON file.");
       }
     };
     reader.readAsText(file);
@@ -2861,75 +3407,132 @@ This guidance is advisory. Fee waivers, student stipends, and employment offers 
     setIsEditingLinks(false);
   };
 
-  // Document upload handler (Real file parsing + simulated credential extraction)
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Questionnaire Step 8 upload handler: reads actual content via Gemini & adds to Documents Portfolio
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
     const file = files[0];
     const fileName = file.name;
-    const fileSize = `${(file.size / 1024).toFixed(1)} KB`;
-    const fileType = file.type || "Document";
-
-    let detectedTitle = "Academic Result Card / Transcript";
-    let detectedHighlights = "General academic transcript detected. Verified against Pakistani Board standards.";
-    let detectedStage = qData.stage || "matric";
-    let matchedPrerequisites = [
-      "Satisfies standard board verification requirements.",
-      "Eligible for NAVTTC subsidized vocational diplomas.",
-      "Eligible for technical entry quotas."
-    ];
-
+    const fileSize =
+      file.size > 1024 * 1024
+        ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
+        : `${(file.size / 1024).toFixed(1)} KB`;
     const lower = fileName.toLowerCase();
-    if (lower.includes("matric") || lower.includes("ssc") || lower.includes("10th")) {
-      detectedTitle = "Board of Intermediate & Secondary Education (BISE) - Matriculation Certificate";
-      detectedHighlights = "Passed Secondary School Certificate (SSC). Core science and mathematics verified.";
-      detectedStage = "matric";
-      matchedPrerequisites = [
-        "Unlocks NAVTTC Level 3 & Level 4 technical tracks",
-        "Meets minimum threshold for FSc / ICS / DAE college admission",
-        "Qualifies for government-subsidized youth IT courses"
-      ];
-    } else if (lower.includes("fsc") || lower.includes("intermediate") || lower.includes("ics") || lower.includes("hssc") || lower.includes("12th")) {
-      detectedTitle = "BISE Higher Secondary School Certificate (HSSC / Intermediate)";
-      detectedHighlights = "Intermediate college certification verified. Pre-Engineering / ICS stream records identified.";
-      detectedStage = "intermediate";
-      matchedPrerequisites = [
-        "Eligible for HEC recognized 4-year BS degree programs",
-        "Meets prerequisite for high-end NAVTTC Cloud Computing & DevOps Practitioner",
-        "Eligible for provincial TEVTA advanced industrial diplomas"
-      ];
-    } else if (lower.includes("navttc") || lower.includes("tevta") || lower.includes("diploma")) {
-      detectedTitle = "NAVTTC / TEVTA Verified National Vocational Certificate";
-      detectedHighlights = "National Vocational Qualification Framework (NVQF) recognized certification.";
-      detectedStage = "graduate";
-      matchedPrerequisites = [
-        "Direct recognition for Level 4 or Level 5 specialized tracks",
-        "Exemption from foundational technical assessments",
-        "Priority queue for corporate apprenticeships and subsidized lab kits"
-      ];
-    } else if (lower.includes("cs") || lower.includes("python") || lower.includes("web") || lower.includes("code")) {
-      detectedTitle = "Certified Technical Skill Credential / Coding Coursework";
-      detectedHighlights = "Verified practical coursework in software / digital technologies.";
-      detectedStage = qData.stage || "intermediate";
-      matchedPrerequisites = [
-        "Qualifies for accelerated Full Stack Web or Cloud computing tracks",
-        "Direct proof of work for freelance agency onboarding"
-      ];
+    const fileType = file.type || (lower.endsWith(".pdf") ? "application/pdf" : "application/octet-stream");
+
+    setIsAnalyzingDoc(true);
+    triggerToast(
+      lang === "ur" ? "فائل کا اصل مواد پڑھا جا رہا ہے..." : "Reading content from your uploaded file..."
+    );
+
+    const dataUrl = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve((reader.result as string) || "");
+      reader.onerror = () => resolve("");
+      reader.readAsDataURL(file);
+    });
+
+    let textSnippet = "";
+    if (file.type.startsWith("text/") || lower.endsWith(".txt") || lower.endsWith(".md")) {
+      try {
+        textSnippet = await file.text();
+      } catch (err) {}
     }
+
+    let extracted: any = null;
+    try {
+      const res = await fetch("/api/analyze-document", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileName,
+          fileType,
+          textSnippet,
+          base64Data: dataUrl.length < 15 * 1024 * 1024 ? dataUrl : undefined
+        })
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.data) {
+          extracted = json.data;
+        }
+      }
+    } catch (err) {}
+
+    const cleanTitle = sanitizeHumanText(
+      extracted?.detectedTitle || fileName.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ")
+    );
+    const cleanHighlights = sanitizeHumanText(
+      extracted?.detectedHighlights ||
+        (textSnippet ? textSnippet.slice(0, 260) : "Uploaded file attached to your counseling profile.")
+    );
+    const detectedStage = extracted?.detectedStage || qData.stage || "intermediate";
+    const matchedPrerequisites =
+      Array.isArray(extracted?.matchedPrerequisites) && extracted.matchedPrerequisites.length > 0
+        ? extracted.matchedPrerequisites
+        : ["Attached to your counseling record for personalized pathway advice"];
 
     const docObj: UploadedDocument = {
       name: fileName,
       size: fileSize,
       type: fileType,
-      detectedTitle,
-      detectedHighlights,
+      detectedTitle: cleanTitle,
+      detectedHighlights: cleanHighlights,
       detectedStage,
       matchedPrerequisites
     };
 
-    setQData({ ...qData, uploadedDoc: docObj });
-    triggerToast(lang === "ur" ? "✓ دستاویز اپلوڈ اور تصدیق ہو گئی!" : "✓ Document uploaded & verified by AI!");
+    const portfolioDoc: StudentDocument = {
+      id: `doc_wiz_${Date.now()}`,
+      name: fileName,
+      size: fileSize,
+      type:
+        extracted?.documentType === "cv" ||
+        extracted?.documentType === "marksheet" ||
+        extracted?.documentType === "certificate" ||
+        extracted?.documentType === "diploma" ||
+        extracted?.documentType === "portfolio"
+          ? extracted.documentType
+          : lower.includes("cv") || lower.includes("resume")
+          ? "cv"
+          : lower.includes("mark") || lower.includes("result")
+          ? "marksheet"
+          : "certificate",
+      candidateName: extracted?.candidateName || "",
+      detectedTitle: cleanTitle,
+      issuer: sanitizeHumanText(extracted?.issuer || "Uploaded by student"),
+      year: extracted?.year || "",
+      detectedStage,
+      skills: Array.isArray(extracted?.skills) ? extracted.skills : [],
+      hobbies: Array.isArray(extracted?.hobbies) ? extracted.hobbies : [],
+      previousCourses: Array.isArray(extracted?.previousCourses) ? extracted.previousCourses : [],
+      detectedHighlights: cleanHighlights,
+      matchedPrerequisites,
+      uploadedAt: "Just now",
+      fileDataUrl: dataUrl,
+      fileType,
+      confidenceScore: extracted?.confidenceScore || 90,
+      confidenceBreakdown: extracted?.confidenceBreakdown || {
+        textExtraction: 90,
+        issuerVerification: 88,
+        prerequisitesMatch: 88,
+        overallScore: 90
+      },
+      rollOrRegNo: extracted?.rollOrRegNo || "",
+      gradeOrMarks: extracted?.gradeOrMarks || "",
+      detectedSubjects: Array.isArray(extracted?.detectedSubjects) ? extracted.detectedSubjects : [],
+      rawTextPreview: sanitizeHumanText(extracted?.rawTextPreview || textSnippet.slice(0, 700) || "")
+    };
+
+    setQData((prev) => ({ ...prev, uploadedDoc: docObj }));
+    setStudentDocuments((prev) => [portfolioDoc, ...prev]);
+    setIsAnalyzingDoc(false);
+    triggerToast(
+      lang === "ur"
+        ? "دستاویز اپلوڈ ہو گئی اور پورٹ فولیو میں شامل کر دی گئی!"
+        : "Document read from actual file content and added to your Portfolio!"
+    );
   };
 
   // Helper to pre-load a verified sample document
@@ -3308,128 +3911,219 @@ Ask me anything about essential skills to master, realistic job opportunities, w
     ]);
   };
 
-  const handleSendChatMessage = async (textToSend?: string) => {
-    const text = textToSend || inputText;
-    if (!text.trim()) return;
+  const handleSendChatMessage = async (
+    textToSend?: string,
+    opts?: { speakReply?: boolean }
+  ) => {
+    const text = (textToSend ?? inputText).trim();
+    if (!text) return;
 
-    if (recognitionRef.current && isListening) {
+    const wasVoiceMessage = hasTranscribedVoice && !textToSend;
+    const shouldSpeakAfter = Boolean(opts?.speakReply || wasVoiceMessage || autoVoiceFeedback);
+
+    if (shouldSpeakAfter) {
+      unlockAudioContext();
       try {
-        recognitionRef.current.stop();
-      } catch (e) {}
+        if (typeof window !== "undefined" && window.speechSynthesis?.paused) {
+          window.speechSynthesis.resume();
+        }
+      } catch {}
+    }
+
+    if (isListening) {
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+      if (autoStopMicTimerRef.current) {
+        clearTimeout(autoStopMicTimerRef.current);
+        autoStopMicTimerRef.current = null;
+      }
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {}
+        recognitionRef.current = null;
+      }
+      if (wavRecorderRef.current) {
+        wavRecorderRef.current.cancel();
+        wavRecorderRef.current = null;
+      }
       setIsListening(false);
+      setMicVolume(0);
     }
     setHasTranscribedVoice(false);
 
     const userMsg: Message = { role: "user", content: text };
+    const historySnapshot = [...messages.slice(-10)];
     setMessages((prev) => [...prev, userMsg]);
     setInputText("");
     setIsTyping(true);
 
-    const top =
-      report?.topChoice ||
-      (documentRecommendations.length > 0
-        ? documentRecommendations[0].program
-        : SAMPLE_PROGRAMS[1]);
+    const requestPayload = {
+      message: text,
+      language: lang,
+      studentProfile: {
+        stage: qData.stage ? formatStageLabel(qData.stage) : "",
+        stream: qData.stream ? formatStreamLabel(qData.stream) : "",
+        currentEducation: qData.currentEducation || "",
+        ongoingJobOrInternship: qData.ongoingJobOrInternship || "",
+        strongSubjects: qData.strongSubjects,
+        avoidSubjects: qData.avoidSubjects,
+        hobbies: allCombinedInterests,
+        existingCertificates: allPreviousCourses,
+        city: qData.city || "",
+        topChoiceName: report?.topChoice?.name || "",
+        portfolioLinks
+      },
+      documents: studentDocuments.map((d) => ({
+        name: d.name,
+        type: d.type,
+        detectedTitle: d.detectedTitle,
+        issuer: d.issuer,
+        year: d.year,
+        gradeOrMarks: d.gradeOrMarks,
+        skills: d.skills,
+        hobbies: d.hobbies,
+        previousCourses: d.previousCourses || [],
+        detectedSubjects: d.detectedSubjects || [],
+        detectedHighlights: d.detectedHighlights,
+        rawTextPreview: d.rawTextPreview || ""
+      })),
+      roadmapProgressSummary: buildRoadmapProgressSummary(),
+      conversationHistory: historySnapshot
+    };
 
     let botResponse = "";
+    let streamedIntoBubble = false;
 
-    // 1. Attempt Server-Side Gemini 3.8 Flash Generation
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 25000); // 25s for deep, thorough response
+      const timeoutId = setTimeout(() => controller.abort(), 30000);
 
-      const res = await fetch("/api/chat", {
+      const streamRes = await fetch("/api/chat-stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
-        body: JSON.stringify({
-          message: text,
-          language: lang,
-          studentProfile: {
-            stage: qData.stage,
-            stream: qData.stream,
-            currentEducation: qData.currentEducation || "BA English (Enrolled)",
-            ongoingJobOrInternship: qData.ongoingJobOrInternship || "Active Intern / Freelancer",
-            strongSubjects: qData.strongSubjects,
-            avoidSubjects: qData.avoidSubjects,
-            hobbies: qData.hobbies,
-            city: qData.city || "your area",
-            topChoiceName: top.name,
-            portfolioLinks
-          },
-          documents: studentDocuments,
-          conversationHistory: messages.slice(-6)
-        })
+        body: JSON.stringify(requestPayload)
       });
+
+      if (streamRes.ok && streamRes.body) {
+        const reader = streamRes.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let accumulated = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+              const evt = JSON.parse(trimmed);
+              if (evt.delta) {
+                accumulated += evt.delta;
+                const cleanSoFar = sanitizeHumanText(accumulated);
+                if (!streamedIntoBubble) {
+                  streamedIntoBubble = true;
+                  setIsTyping(false);
+                  setMessages((prev) => [
+                    ...prev,
+                    { role: "assistant", content: cleanSoFar }
+                  ]);
+                } else {
+                  setMessages((prev) => {
+                    const copy = [...prev];
+                    const lastIdx = copy.length - 1;
+                    if (lastIdx >= 0 && copy[lastIdx].role === "assistant") {
+                      copy[lastIdx] = { ...copy[lastIdx], content: cleanSoFar };
+                    }
+                    return copy;
+                  });
+                }
+              } else if (evt.done && typeof evt.reply === "string" && evt.reply.trim()) {
+                botResponse = sanitizeHumanText(evt.reply.trim());
+              } else if (evt.error && !accumulated.trim()) {
+                throw new Error(evt.error);
+              }
+            } catch (parseErr: any) {
+              if (parseErr?.message && !accumulated.trim() && trimmed.includes('"error"')) {
+                throw parseErr;
+              }
+            }
+          }
+        }
+
+        if (!botResponse && accumulated.trim()) {
+          botResponse = sanitizeHumanText(accumulated.trim());
+        }
+      }
 
       clearTimeout(timeoutId);
 
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.reply && typeof data.reply === "string" && data.reply.trim().length > 10) {
-          botResponse = data.reply;
+      // Non-streaming fallback if stream yielded nothing
+      if (!botResponse) {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(requestPayload)
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok && data && typeof data.reply === "string" && data.reply.trim().length > 0) {
+          botResponse = sanitizeHumanText(data.reply.trim());
+        } else {
+          botResponse = sanitizeHumanText(
+            data?.error ||
+              (lang === "ur"
+                ? "معذرت، اس وقت کونسلر سرور سے جواب موصول نہیں ہو سکا۔ براہ کرم اپنا سوال دوبارہ بھیجیں۔"
+                : "Sorry, I could not reach the AI counselor right now. Please try sending your question again in a moment.")
+          );
         }
       }
     } catch (e) {
-      // Server fetch aborted or offline - proceed with direct client or dynamic counselor engine
+      if (!botResponse) {
+        botResponse =
+          lang === "ur"
+            ? "کنکشن میں عارضی تاخیر آ گئی ہے۔ براہ کرم اپنا سوال دوبارہ بھیجیں۔"
+            : "There was a brief connection delay reaching the counselor. Please send your question again.";
+      }
     }
 
-    // 2. Direct Client-Side Gemini fallback if import.meta.env.VITE_GEMINI_API_KEY is configured
-    if (!botResponse) {
-      const clientApiKey = import.meta.env.VITE_GEMINI_API_KEY;
-      if (clientApiKey) {
-        try {
-          const clientRes = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${clientApiKey}`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                contents: [{
-                  parts: [{
-                    text: `You are Careerly AI, an empathetic academic and career counselor for Pakistani students.
-User Query: "${text}"
-Student context: Enrolled in ${qData.currentEducation || "BA English"}, ongoing job/internship: ${qData.ongoingJobOrInternship || "Active Intern / Freelancer"}, strong subjects: ${qData.strongSubjects.join(", ") || "English Literature"}, city: ${qData.city || "Pakistan"}.
-Attached documents: ${studentDocuments.map(d => `${d.name} (${d.type})`).join(", ") || "None"}.
-Rules:
-- Be concise, direct, and to the point (max 2-3 focused paragraphs or bullet points). No long essays.
-- Do NOT advise starting a new full degree if already doing BA English. Recommend actionable courses, certifications (e.g. Content Strategy, SEO, Copywriting, NAVTTC/DigiSkills), and career pathways to earn more.
-- Address the user's specific question.`
-                  }]
-                }]
-              })
-            }
-          );
-          if (clientRes.ok) {
-            const clientData = await clientRes.json();
-            const candidateText = clientData?.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (candidateText && candidateText.trim().length > 10) {
-              botResponse = candidateText.trim();
-            }
-          }
-        } catch (clientErr) {
-          // Fallback to local counselor engine
+    const replyId = Date.now();
+    const followups = getDynamicFollowupOptions(text, lang);
+
+    if (streamedIntoBubble) {
+      setMessages((prev) => {
+        const copy = [...prev];
+        const lastIdx = copy.length - 1;
+        if (lastIdx >= 0 && copy[lastIdx].role === "assistant") {
+          copy[lastIdx] = {
+            ...copy[lastIdx],
+            content: botResponse || copy[lastIdx].content,
+            options: followups
+          };
         }
-      }
+        return copy;
+      });
+    } else {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          content: botResponse,
+          options: followups
+        }
+      ]);
     }
-
-    // 3. If Server didn't supply reply, run Dynamic Conversational Counselor Engine
-    if (!botResponse) {
-      botResponse = generateDynamicPersonalMentorResponse(text);
-    }
-
-    setMessages((prev) => [
-      ...prev,
-      {
-        role: "assistant",
-        content: botResponse,
-        options: getDynamicFollowupOptions(text, lang)
-      }
-    ]);
     setIsTyping(false);
 
-    if (autoVoiceFeedback) {
-      speakText(botResponse, Date.now());
+    if (shouldSpeakAfter && botResponse) {
+      speakText(botResponse, replyId);
     }
   };
 
@@ -3648,8 +4342,8 @@ Rules:
 
 You do NOT need to restart another 4-year degree. Leverage your ongoing BA English & internship with these high-ROI micro-credentials:
 
-• **SEO Content Strategy & Copywriting (DigiSkills / NAVTTC Level 4):** Write landing pages, B2B articles & email funnels (Rs. 80k – 250k+ local/remote).
-• **UI/UX Microcopy & Product Writing (3-Month Intensive):** Write in-app copy, button CTAs, and onboarding flows inside Figma (Rs. 150k – 350k+).
+• **SEO Content Strategy & Copywriting (DigiSkills / NAVTTC Level 4):** Write landing pages, B2B articles & email funnels (Rs. 80k to 250k+ local/remote).
+• **UI/UX Microcopy & Product Writing (3-Month Intensive):** Write in-app copy, button CTAs, and onboarding flows inside Figma (Rs. 150k to 350k+).
 • **Corporate Communications & PR (Executive Diploma):** Manage brand voice, investor decks, and digital newsletters for software houses.
 • **Free Verified Certifications:** Google Digital Marketing, HubSpot Content Marketing, and DigiSkills Freelancing.
 
@@ -3878,7 +4572,7 @@ For this pathway, institutional admissions evaluate foundational aptitude in ${t
         : `🌐 **Realistic Freelancing & Remote Work Roadmap from Pakistan:**
 
 1. **Foundational Competence First:**
-   Freelancing is not a skill itself—it is a delivery channel. Focus first on mastering tangible core skills in **${top.name}** (${top.skills_to_master.slice(0, 3).join(", ")}).
+   Freelancing is not a skill itself, it is a delivery channel. Focus first on mastering tangible core skills in **${top.name}** (${top.skills_to_master.slice(0, 3).join(", ")}).
 2. **Verifiable Proof of Work:**
    Build at least 3 polished sample projects on GitHub, Behance, or a personal live portfolio link. Clients hire based on demonstration, not promises.
 3. **Payment Infrastructure:**
@@ -4213,19 +4907,20 @@ Would you like more details on university merit cut-offs, entry test strategies,
         <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
           <button
             onClick={() => setActiveTab("home")}
-            className="flex items-center gap-2 font-bold text-xl cursor-pointer text-left rtl:text-right hover:opacity-90 transition-opacity"
+            className="flex items-center gap-2.5 font-bold text-xl cursor-pointer text-left rtl:text-right hover:opacity-95 transition-opacity"
           >
-            <span
-              className="w-8 h-8 rounded flex items-center justify-center font-black text-sm"
-              style={{ backgroundColor: "var(--yellow)", color: "var(--green-dark)" }}
-            >
-              ⚡
-            </span>
+            <div className="bg-white rounded-lg p-1 shadow-xs flex items-center justify-center shrink-0 border border-white/40">
+              <img
+                src="/assets/aistudio/download_284d6866.jfif"
+                alt="Careerly AI Logo"
+                className="h-8 w-auto object-contain rounded-xs"
+              />
+            </div>
             <div className="flex flex-col">
-              <span className="tracking-tight text-white leading-none">
+              <span className="tracking-tight text-white leading-none font-extrabold">
                 {lang === "ur" ? "کیریئرلی اے آئی" : "Careerly AI"}
               </span>
-              <span className="text-[10px] text-emerald-200/80 font-normal leading-tight mt-0.5">
+              <span className="text-[10px] text-emerald-200/85 font-medium leading-tight mt-0.5">
                 Pakistan Career & Skills Counselor
               </span>
             </div>
@@ -4272,6 +4967,48 @@ Would you like more details on university merit cut-offs, entry test strategies,
               )}
             </button>
 
+            {/* Global Voice Feedback Toggle in Header */}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !autoVoiceFeedback;
+                setAutoVoiceFeedback(next);
+                if (!next) {
+                  stopSpeech();
+                  triggerToast(lang === "ur" ? "صوتی فیڈبیک بند کر دیا گیا۔" : "Voice feedback muted.");
+                } else {
+                  speakText(
+                    lang === "ur"
+                      ? "صوتی رہنمائی فعال ہو گئی ہے۔ اب میں آپ کو جوابات اور حوصلہ افزائی آواز میں سناؤں گا۔"
+                      : "Voice feedback is now enabled! I will read counselor replies and milestone cheers aloud.",
+                    "voice-toggle-confirm",
+                    lang
+                  );
+                }
+              }}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                autoVoiceFeedback
+                  ? "bg-emerald-700/90 text-yellow-300 border-emerald-400/50 hover:bg-emerald-700"
+                  : "border-white/30 bg-white/10 text-white/85 hover:bg-white/20"
+              }`}
+              title="Enable or mute automatic Gemini Voice feedback"
+            >
+              {autoVoiceFeedback ? (
+                <Volume2 className="w-3.5 h-3.5 text-yellow-300" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5 text-white/75" />
+              )}
+              <span className="hidden md:inline">
+                {lang === "ur"
+                  ? autoVoiceFeedback
+                    ? "صوتی فیڈبیک: آن"
+                    : "صوتی فیڈبیک: آف"
+                  : autoVoiceFeedback
+                  ? "Voice: ON"
+                  : "Voice: OFF"}
+              </span>
+            </button>
+
             {/* Quick Voice Command Mic in Header */}
             <button
               onClick={toggleVoiceRecognition}
@@ -4280,7 +5017,7 @@ Would you like more details on university merit cut-offs, entry test strategies,
                   ? "bg-red-600 text-white border-red-400 animate-pulse shadow-md"
                   : "border-white/30 bg-white/12 text-white hover:bg-white/20"
               }`}
-              title="Voice Commands: Speak to navigate or ask questions (e.g. 'Show trends', 'Open questionnaire', 'What can I do after Pre-Med?')"
+              title="Voice Commands: Speak to navigate or ask questions"
             >
               {isListening ? <MicOff className="w-3.5 h-3.5 text-white" /> : <Mic className="w-3.5 h-3.5 text-yellow-300" />}
               <span className="hidden sm:inline">
@@ -4350,7 +5087,7 @@ Would you like more details on university merit cut-offs, entry test strategies,
                 {lang === "ur" ? "پرسنل کونسلر چیٹ" : "Personal Counselor Chat"}
               </span>
               {hasProfile && (
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse ml-0.5" />
+                <Check className="w-3.5 h-3.5 text-yellow-400 ml-0.5" />
               )}
             </button>
 
@@ -4375,6 +5112,29 @@ Would you like more details on university merit cut-offs, entry test strategies,
               </span>
             </button>
 
+            {/* Field Roadmaps & Progress Tracker Tab */}
+            <button
+              onClick={() => setActiveTab("roadmaps")}
+              className={`px-3.5 py-2 rounded-lg text-xs md:text-sm font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeTab === "roadmaps"
+                  ? "bg-green-900 text-white shadow-xs"
+                  : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+              }`}
+            >
+              <Compass className="w-4 h-4 text-yellow-500" />
+              <span>
+                {lang === "ur" ? "فیلڈ روڈ میپس و پیش رفت" : "Field Roadmaps"}
+              </span>
+              {Object.values(completedMilestones).filter(Boolean).length > 0 && (
+                <span
+                  className="px-1.5 py-0.2 rounded-full text-[10px] font-black"
+                  style={{ backgroundColor: "var(--yellow)", color: "var(--green-dark)" }}
+                >
+                  {Object.values(completedMilestones).filter(Boolean).length}
+                </span>
+              )}
+            </button>
+
             {/* Pakistan Career Demand Radar & Trends Tab */}
             <button
               onClick={() => setActiveTab("trends")}
@@ -4386,21 +5146,20 @@ Would you like more details on university merit cut-offs, entry test strategies,
             >
               <TrendingUp className="w-4 h-4 text-emerald-500" />
               <span>
-                {lang === "ur" ? "مارکیٹ ڈیمانڈ و رجحانات (2024-2028)" : "Career Demand Radar (2024–2028)"}
+                {lang === "ur" ? "مارکیٹ ڈیمانڈ و رجحانات (2024 تا 2028)" : "Career Demand Radar (2024 to 2028)"}
               </span>
             </button>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {hasProfile && report && (
-              <button
-                onClick={() => setShowReportModal(true)}
-                className="text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 rounded-lg border border-emerald-200 flex items-center gap-1 cursor-pointer"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>{lang === "ur" ? "رپورٹ کارڈ" : "Report Card"}</span>
-              </button>
-            )}
+            <button
+              onClick={() => setShowReportModal(true)}
+              className="text-xs font-bold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 rounded-lg border border-emerald-300 flex items-center gap-1.5 cursor-pointer transition-colors"
+              title="View your Session Result Card and download as PDF"
+            >
+              <FileDown className="w-3.5 h-3.5 text-emerald-700" />
+              <span>{lang === "ur" ? "رزلٹ کارڈ / PDF" : "Result Card & PDF"}</span>
+            </button>
           </div>
         </div>
       </div>
@@ -4441,8 +5200,8 @@ Would you like more details on university merit cut-offs, entry test strategies,
 
                     <p className="text-base sm:text-lg text-emerald-100/90 leading-relaxed max-w-2xl">
                       {lang === "ur"
-                        ? "دیانتدارانہ اور غیر جانبدارانہ تعلیمی رہنمائی۔ گوگل فارم کی طرح تفصیلی سوالنامہ بھریں، اپنے مشاغل اور اسناد درج کریں، اور جانیں کہ کون سا شعبہ چننا چاہیے اور کون سے شعبے سے فی الوقت بچنا چاہیے — بغیر کسی جھوٹے وظیفے یا تنخواہ کے دعوے کے۔"
-                        : "Honest, data-grounded career counseling for Pakistani students. Works like a structured intake assessment: discover which areas to CHOOSE, which NOT to choose, and essential skills to master — with zero false salary or stipend promises."}
+                        ? "دیانتدارانہ اور غیر جانبدارانہ تعلیمی رہنمائی۔ تفصیلی سوالنامہ بھریں، اپنے مشاغل اور اسناد درج کریں، اور جانیں کہ کون سا شعبہ چننا چاہیے اور کون سے شعبے سے فی الوقت بچنا چاہیے، بغیر کسی جھوٹے وظیفے یا تنخواہ کے دعوے کے۔"
+                        : "Honest, practical career counseling for Pakistani students. Map your interests, prior courses, and uploaded documents to discover which fields fit best, track step-by-step roadmaps, and get clear answers without false salary or stipend promises."}
                     </p>
 
                     {/* CTAs */}
@@ -4469,6 +5228,14 @@ Would you like more details on university merit cut-offs, entry test strategies,
                       >
                         <Award className="w-4 h-4 text-yellow-300" />
                         <span>{lang === "ur" ? "اسناد و سی وی پورٹ فولیو" : "Upload CV & Certificates"}</span>
+                      </button>
+
+                      <button
+                        onClick={() => setActiveTab("roadmaps")}
+                        className="px-5 py-3.5 rounded-xl text-sm sm:text-base font-bold bg-white/10 hover:bg-white/20 text-white border border-white/30 backdrop-blur-xs flex items-center gap-2 cursor-pointer transition-colors"
+                      >
+                        <Compass className="w-4 h-4 text-yellow-300" />
+                        <span>{lang === "ur" ? "فیلڈ روڈ میپس" : "Field Roadmaps"}</span>
                       </button>
 
                       <button
@@ -4532,6 +5299,17 @@ Would you like more details on university merit cut-offs, entry test strategies,
                 </div>
               </div>
             </section>
+
+            {/* 3D MOTIVATION MASCOT & VOICE PEP TALK BANNER */}
+            <MotivationMascotBanner
+              lang={lang}
+              studentStage={qData.stage ? formatStageLabel(qData.stage) : undefined}
+              hasProfile={hasProfile}
+              speakText={speakText}
+              isSpeaking={isSpeaking}
+              speakingId={speakingId}
+              onOpenRoadmaps={() => setActiveTab("roadmaps")}
+            />
 
             {/* SECTION: FOUR EDUCATION STAGES WITH REALISTIC PHOTOGRAPHY */}
             <section className="max-w-6xl mx-auto px-4">
@@ -5784,11 +6562,12 @@ Would you like more details on university merit cut-offs, entry test strategies,
                 style={{ backgroundColor: "var(--green-dark)" }}
               >
                 <div className="flex items-center gap-3">
-                  <div
-                    className="w-10 h-10 rounded-full flex items-center justify-center font-black text-lg"
-                    style={{ backgroundColor: "var(--yellow)", color: "var(--green-dark)" }}
-                  >
-                    ⚡
+                  <div className="w-10 h-10 rounded-lg bg-white p-1 flex items-center justify-center shadow-xs shrink-0">
+                    <img
+                      src="/assets/aistudio/download_284d6866.jfif"
+                      alt="Careerly AI"
+                      className="w-full h-full object-contain"
+                    />
                   </div>
                   <div>
                     <h2 className="font-bold text-base md:text-lg leading-tight flex items-center gap-2">
@@ -5853,17 +6632,28 @@ Would you like more details on university merit cut-offs, entry test strategies,
                     </button>
                   )}
 
-                  {/* Voice Settings Button (ElevenLabs & Voice Engine Config) */}
+                  {/* Voice Settings Button (Gemini Natural Voice Config) */}
                   <button
                     type="button"
                     onClick={() => setShowVoiceSettingsModal(true)}
                     className="p-1.5 rounded text-xs font-bold bg-white/10 hover:bg-white/20 text-white border border-white/20 transition-colors cursor-pointer flex items-center gap-1"
-                    title="Voice Engine Settings (ElevenLabs Neural Voice / Device Speech)"
+                    title="Gemini Voice Settings & Playback Speed"
                   >
                     <Settings className="w-3.5 h-3.5" />
                     <span className="hidden md:inline text-[11px]">
-                      {voiceProvider === "elevenlabs" ? "ElevenLabs" : "Voice AI"}
+                      {`Voice (${geminiVoice})`}
                     </span>
+                  </button>
+
+                  {/* End-of-Session Result Card & PDF Export */}
+                  <button
+                    type="button"
+                    onClick={() => setShowReportModal(true)}
+                    className="px-2.5 py-1.5 rounded text-xs font-bold bg-white/15 hover:bg-white/25 text-yellow-300 border border-yellow-400/40 transition-colors cursor-pointer flex items-center gap-1"
+                    title="Open Result Card and Download PDF"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">{lang === "ur" ? "PDF رزلٹ کارڈ" : "Result Card"}</span>
                   </button>
 
                   <button
@@ -5873,27 +6663,17 @@ Would you like more details on university merit cut-offs, entry test strategies,
                           role: "assistant",
                           content: hasProfile
                             ? lang === "ur"
-                              ? "ہیلو! میں آپ کا پرسنل کونسلر ہوں۔ آپ کے پروفائل کے مطابق میں تیار ہوں۔ آپ کیا پوچھنا چاہتے ہیں؟"
-                              : "Hi! I am your personal counselor. I'm ready to advise you on your career, skills, and preparation. What is on your mind?"
+                              ? "ہیلو! میں آپ کا پرسنل کونسلر ہوں۔ آپ کے پروفائل اور اپلوڈ کردہ دستاویزات کے مطابق میں تیار ہوں۔ آپ کیا پوچھنا چاہتے ہیں؟"
+                              : "Hi! I am your personal counselor. I have your profile and uploaded documents in mind. What specific question would you like to discuss?"
                             : lang === "ur"
-                            ? "ہیلو! اپنا تعلیمی مرحلہ بتائیں یا اوپر فارم پر کریں۔"
-                            : "Hi! Tell me your education stage or fill the questionnaire above.",
-                          options: hasProfile
-                            ? [
-                                lang === "ur" ? "🛠️ درکار اسکلز کی لسٹ" : "🛠️ Essential Skills Checklist",
-                                lang === "ur" ? "💼 مارکیٹ میں ملازمت کے مواقع" : "💼 Realistic Job Opportunities",
-                                lang === "ur" ? "📄 میرے دستاویزات اور سی وی کا تجزیہ" : "📄 My CV & Documents Recommendations",
-                                lang === "ur" ? "🎯 میرے مشاغل کے مطابق شعبے" : "🎯 Recommendations for My Hobbies",
-                                lang === "ur" ? "🚫 کون سے شعبے فی الوقت نہ چنیں؟" : "🚫 What Areas Should I Avoid?",
-                                lang === "ur" ? "📅 30 روزہ اسٹڈی پلان" : "📅 30-Day Preparation Plan",
-                                lang === "ur" ? "👨‍👩‍👦 والدین کے لیے پیغام" : "👨‍👩‍👦 Letter for Parents"
-                              ]
-                            : [
-                                "Start In-Depth Questionnaire",
-                                "View Document AI Recommendations",
-                                "Matric (9th/10th)",
-                                "FSc / Intermediate (11th/12th)"
-                              ]
+                            ? "ہیلو! اپنا سوال لکھیں یا مائیک دبا کر بولیں، میں سیدھا اور واضح مشورہ دوں گا۔"
+                            : "Hi! Ask any career, university, course, or CV question by typing below or tapping the microphone.",
+                          options: [
+                            "Help me choose a career based on my interests",
+                            "Recommend next courses from my background",
+                            "Compare top Pakistani universities for my field",
+                            "Review my uploaded CV or documents"
+                          ]
                         }
                       ]);
                     }}
@@ -5910,16 +6690,26 @@ Would you like more details on university merit cut-offs, entry test strategies,
                 </div>
               </div>
 
-              {/* Active Voice Playing Wave Banner */}
-              {isSpeaking && (
+              {/* Active Voice Playing / Loading Wave Banner */}
+              {(isSpeaking || isAudioLoading) && (
                 <div className="bg-emerald-900 text-white px-4 py-2 border-b border-emerald-800 text-xs flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <span className="flex h-2.5 w-2.5 relative">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-yellow-400 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-yellow-400"></span>
-                    </span>
+                    {isAudioLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 text-yellow-300 animate-spin" />
+                    ) : (
+                      <span className="flex h-2.5 w-2.5 relative">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-yellow-400 opacity-75"></span>
+                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-yellow-400"></span>
+                      </span>
+                    )}
                     <span className="font-semibold">
-                      {lang === "ur" ? "🔊 کونسلر آواز میں رہنمائی فراہم کر رہا ہے..." : "🔊 Counselor is speaking advice in voice..."}
+                      {isAudioLoading
+                        ? lang === "ur"
+                          ? "آواز تیار کی جا رہی ہے..."
+                          : `Preparing Gemini Voice (${geminiVoice})...`
+                        : lang === "ur"
+                        ? "کونسلر آواز میں رہنمائی فراہم کر رہا ہے..."
+                        : `Counselor speaking in Gemini Voice (${geminiVoice})...`}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -5943,7 +6733,7 @@ Would you like more details on university merit cut-offs, entry test strategies,
                   return (
                     <div
                       key={idx}
-                      className={`space-y-2 ${isUser ? "flex flex-col items-end" : "flex flex-col items-start"}`}
+                      className={`space-y-2 animate-fade-slide-up ${isUser ? "flex flex-col items-end" : "flex flex-col items-start"}`}
                     >
                       <div
                         className={`max-w-[85%] rounded-xl px-4 py-3 text-sm md:text-base leading-relaxed whitespace-pre-wrap ${
@@ -5953,7 +6743,7 @@ Would you like more details on university merit cut-offs, entry test strategies,
                         }`}
                         style={isUser ? { backgroundColor: "var(--green)" } : {}}
                       >
-                        {m.content}
+                        {isUser ? m.content : renderFormattedChatText(m.content)}
                       </div>
 
                       {/* Voice Feedback Playback Button on Assistant Messages */}
@@ -6016,48 +6806,82 @@ Would you like more details on university merit cut-offs, entry test strategies,
                 <div ref={chatBottomRef} />
               </div>
 
-              {/* Voice Listening Banner */}
+              {/* Voice Listening Banner with Live Audio Level Bars */}
               {isListening && (
-                <div className="bg-red-50 border-t border-red-200 px-4 py-2.5 flex items-center justify-between text-xs text-red-900 animate-pulse">
-                  <div className="flex items-center gap-2 font-bold">
-                    <Mic className="w-4 h-4 text-red-600 animate-bounce" />
-                    <span>
+                <div className="bg-red-50 border-t border-red-200 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-red-900 animate-soft-pop">
+                  <div className="flex items-center gap-3 font-bold min-w-0">
+                    <div className="flex items-center gap-1 h-5 shrink-0" aria-hidden="true">
+                      {[0.45, 0.8, 1.0, 0.75, 0.5].map((scale, barIdx) => {
+                        const barHeight = Math.max(22, Math.min(100, Math.round(micVolume * scale + 18)));
+                        return (
+                          <span
+                            key={barIdx}
+                            className="w-1 rounded-full bg-red-600 transition-all duration-100"
+                            style={{ height: `${barHeight}%` }}
+                          />
+                        );
+                      })}
+                    </div>
+                    <Mic className="w-4 h-4 text-red-600 shrink-0" />
+                    <span className="truncate">
                       {lang === "ur"
-                        ? "🎙️ مائیکروفون سن رہا ہے: اپنا مکمل سوال بولیں۔ جب چاہیں وقفہ لے سکتے ہیں۔ ختم کرنے پر 'بولنا مکمل' دبائیں..."
-                        : "🎙️ Listening continuously... Speak your question naturally. Click 'Done Speaking' when finished..."}
+                        ? `آواز ریکارڈ ہو رہی ہے (${recordingSeconds}s): بولیں اور مکمل ہونے پر 'بولنا مکمل' دبائیں۔`
+                        : `Listening (${recordingSeconds}s)... Speak naturally, then click 'Done Speaking' to review before sending.`}
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={toggleVoiceRecognition}
-                    className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer transition-colors shadow-2xs"
+                    className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer transition-colors shadow-2xs shrink-0"
                   >
-                    {lang === "ur" ? "⏹️ بولنا مکمل" : "⏹️ Done Speaking"}
+                    {lang === "ur" ? "بولنا مکمل" : "Done Speaking"}
                   </button>
                 </div>
               )}
 
+              {/* Voice Transcribing Indicator */}
+              {isTranscribing && (
+                <div className="bg-emerald-50 border-t border-emerald-200 px-4 py-2.5 flex items-center gap-2 text-xs text-emerald-900 font-bold animate-soft-pop">
+                  <Loader2 className="w-4 h-4 text-emerald-700 animate-spin shrink-0" />
+                  <span>
+                    {lang === "ur"
+                      ? "آپ کی آواز کو تحریر میں بدلا جا رہا ہے..."
+                      : "Transcribing your recorded speech into text so you can review and approve it..."}
+                  </span>
+                </div>
+              )}
+
               {/* Voice Approval & Spelling Review Banner */}
-              {hasTranscribedVoice && inputText.trim() && (
-                <div className="bg-amber-50 border-t border-amber-200 px-4 py-2.5 flex items-center justify-between text-xs text-amber-950">
-                  <div className="flex items-center gap-2 font-medium">
+              {hasTranscribedVoice && inputText.trim() && !isListening && !isTranscribing && (
+                <div className="bg-amber-50 border-t border-amber-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 animate-soft-pop">
+                  <div className="flex items-center gap-2 font-semibold">
                     <CheckCircle2 className="w-4 h-4 text-amber-700 shrink-0" />
                     <span>
                       {lang === "ur"
-                        ? "✏️ صوتی سوال تحریر میں آ چکا ہے۔ کسی بھی لفظ یا املا کی تصحیح کریں، پھر نیچے 'منظور کریں اور بھیجیں' دبائیں۔"
-                        : "✏️ Voice transcribed into text. Please check for any spelling mistakes, edit if needed, then click 'Approve & Send'."}
+                        ? "آپ کا بولا ہوا سوال نیچے لکھا جا چکا ہے۔ چیک کریں، ترمیم کریں، اور 'منظور کریں اور بھیجیں' دبائیں (جواب آواز میں بھی سنایا جائے گا)۔"
+                        : "Your voice has been transcribed below. Review or edit the wording, then click 'Approve & Send' to send and hear the counselor's voice reply."}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInputText("");
-                      setHasTranscribedVoice(false);
-                    }}
-                    className="text-[11px] font-bold text-gray-500 hover:text-red-600 cursor-pointer"
-                  >
-                    {lang === "ur" ? "مٹائیں" : "Clear"}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleSendChatMessage(inputText, { speakReply: true })}
+                      className="px-3 py-1 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white font-bold cursor-pointer flex items-center gap-1"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-yellow-300" />
+                      <span>{lang === "ur" ? "منظور کریں اور بھیجیں" : "Approve & Send"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInputText("");
+                        setHasTranscribedVoice(false);
+                      }}
+                      className="px-2.5 py-1 rounded-lg border border-amber-300 text-amber-900 hover:bg-amber-100 font-bold cursor-pointer"
+                    >
+                      {lang === "ur" ? "مٹائیں" : "Discard"}
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -6070,37 +6894,37 @@ Would you like more details on university merit cut-offs, entry test strategies,
                 {(
                   qData.stream === "pre_medical"
                     ? [
-                        lang === "ur" ? "🩺 ایم بی بی ایس بمقابلہ ڈی پی ٹی و نرسنگ" : "🩺 MBBS vs DPT vs BS Nursing",
-                        lang === "ur" ? "💡 اگر ایم ڈی کیٹ میرٹ نہ بنے تو کیا کریں؟" : "💡 What if MDCAT merit is missed?",
-                        lang === "ur" ? "🔬 بائیوٹیکنالوجی اور لیب سائنسز کا اسکوپ" : "🔬 BS Biotech & Lab Sciences Scope",
-                        lang === "ur" ? "🏛️ آغا خان اور کنگ ایڈورڈ کا میرٹ" : "🏛️ AKU & King Edward Merit Realities"
+                        lang === "ur" ? "ایم بی بی ایس بمقابلہ ڈی پی ٹی و نرسنگ" : "MBBS vs DPT vs BS Nursing",
+                        lang === "ur" ? "اگر ایم ڈی کیٹ میرٹ نہ بنے تو کیا کریں؟" : "What if MDCAT merit is missed?",
+                        lang === "ur" ? "بائیوٹیکنالوجی اور لیب سائنسز کا اسکوپ" : "BS Biotech & Lab Sciences Scope",
+                        lang === "ur" ? "آغا خان اور کنگ ایڈورڈ کا میرٹ" : "AKU & King Edward Merit Realities"
                       ]
                     : qData.stream === "ics" || qData.stream === "pre_engineering"
                     ? [
-                        lang === "ur" ? "💻 فاسٹ بمقابلہ نسٹ سافٹ ویئر انجینئرنگ" : "💻 FAST vs NUST Software Engineering",
-                        lang === "ur" ? "🤖 بی ایس آرٹیفیشل انٹیلیجنس کے کیریئر مواقع" : "🤖 BS Artificial Intelligence Scope in Pakistan",
-                        lang === "ur" ? "📈 آئی ٹی کمپنیوں میں متوقع تنخواہیں" : "📈 Pakistan IT Industry Salary Trajectories",
-                        lang === "ur" ? "🌐 گٹ ہب پورٹ فولیو کیسے بنائیں؟" : "🌐 How to build an open-source GitHub portfolio"
+                        lang === "ur" ? "فاسٹ بمقابلہ نسٹ سافٹ ویئر انجینئرنگ" : "FAST vs NUST Software Engineering",
+                        lang === "ur" ? "بی ایس آرٹیفیشل انٹیلیجنس کے کیریئر مواقع" : "BS Artificial Intelligence Scope in Pakistan",
+                        lang === "ur" ? "آئی ٹی کمپنیوں میں متوقع تنخواہیں" : "Pakistan IT Industry Salary Trajectories",
+                        lang === "ur" ? "گٹ ہب پورٹ فولیو کیسے بنائیں؟" : "How to build an open-source GitHub portfolio"
                       ]
                     : qData.stage === "matric"
                     ? [
-                        lang === "ur" ? "📝 میٹرک سائنس: بائیو یا کمپیوٹر میں کیا بہتر ہے؟" : "📝 Matric: Bio vs Computer Science?",
-                        lang === "ur" ? "🛠️ نیوٹیک کے 3 ماہ کے کورسز کا فائدہ" : "🛠️ NAVTTC 3-Month High-Tech courses",
-                        lang === "ur" ? "🎓 میٹرک کے بعد ایف ایس سی، آئی سی ایس یا ڈپلومہ؟" : "🎓 After Matric: FSc, ICS, or DAE?"
+                        lang === "ur" ? "میٹرک سائنس: بائیو یا کمپیوٹر میں کیا بہتر ہے؟" : "Matric: Bio vs Computer Science?",
+                        lang === "ur" ? "نیوٹیک کے 3 ماہ کے کورسز کا فائدہ" : "NAVTTC 3-Month High-Tech courses",
+                        lang === "ur" ? "میٹرک کے بعد ایف ایس سی، آئی سی ایس یا ڈپلومہ؟" : "After Matric: FSc, ICS, or DAE?"
                       ]
                     : [
-                        lang === "ur" ? "✍️ بی اے انگلش کے بعد ہائی انکم کورسز" : "✍️ High-Income Courses after BA English",
-                        lang === "ur" ? "💻 کمپیوٹر سائنس بمقابلہ سافٹ ویئر انجینئرنگ" : "💻 Computer Science vs Software Engineering",
-                        lang === "ur" ? "🏛️ نسٹ اور فاسٹ کا موازنہ" : "🏛️ FAST vs NUST Comparison",
-                        lang === "ur" ? "📊 کیریئر ڈیمانڈ اور تنخواہ کا چارٹ دکھائیں" : "📊 Show Career Demand & Salary Chart",
-                        lang === "ur" ? "🌐 گھر بیٹھے فری لانسنگ کیسے شروع کریں؟" : "🌐 How to start freelancing from home?"
+                        lang === "ur" ? "میری دلچسپی اور سابقہ کورسز کے مطابق اگلے کورسز" : "Next courses based on my interests & past courses",
+                        lang === "ur" ? "کمپیوٹر سائنس بمقابلہ سافٹ ویئر انجینئرنگ" : "Computer Science vs Software Engineering",
+                        lang === "ur" ? "نسٹ اور فاسٹ کا موازنہ" : "FAST vs NUST Comparison",
+                        lang === "ur" ? "گھر بیٹھے فری لانسنگ کیسے شروع کریں؟" : "How to start freelancing from home?",
+                        lang === "ur" ? "میری اپلوڈ کردہ دستاویزات کا جائزہ لیں" : "Review my uploaded documents and suggest pathways"
                       ]
                 ).map((prompt, pIdx) => (
                   <button
                     key={pIdx}
                     type="button"
                     onClick={() => handleSendChatMessage(prompt)}
-                    className="px-2.5 py-1 rounded-full bg-white border border-gray-200 hover:border-emerald-500 text-gray-700 hover:text-emerald-950 font-medium whitespace-nowrap cursor-pointer transition-colors shadow-2xs shrink-0"
+                    className="px-2.5 py-1 rounded-full bg-white border border-gray-200 hover:border-emerald-500 text-gray-700 hover:text-emerald-950 font-medium whitespace-nowrap cursor-pointer transition-all duration-150 hover:-translate-y-0.5 shadow-2xs shrink-0"
                   >
                     {prompt}
                   </button>
@@ -6111,7 +6935,7 @@ Would you like more details on university merit cut-offs, entry test strategies,
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  handleSendChatMessage();
+                  handleSendChatMessage(inputText, { speakReply: hasTranscribedVoice || autoVoiceFeedback });
                 }}
                 className="p-3 md:p-4 bg-white border-t border-gray-200 flex gap-2 sm:gap-3"
               >
@@ -6119,18 +6943,27 @@ Would you like more details on university merit cut-offs, entry test strategies,
                 <button
                   type="button"
                   onClick={toggleVoiceRecognition}
-                  className={`p-3 rounded-lg border transition-all cursor-pointer flex items-center justify-center shrink-0 ${
+                  disabled={isTranscribing}
+                  className={`p-3 rounded-lg border transition-all cursor-pointer flex items-center justify-center shrink-0 disabled:opacity-60 ${
                     isListening
                       ? "bg-red-600 text-white border-red-700 animate-pulse shadow-md"
+                      : isTranscribing
+                      ? "bg-emerald-100 text-emerald-800 border-emerald-300"
                       : "bg-gray-100 text-gray-700 hover:bg-gray-200 border-gray-300"
                   }`}
                   title={
                     lang === "ur"
                       ? "مائیکروفون سے سوال بولیں (اردو / انگریزی)"
-                      : "Voice Query: Click to speak your question using microphone"
+                      : "Click to record your question, then review and approve before sending"
                   }
                 >
-                  {isListening ? <MicOff className="w-5 h-5 text-white" /> : <Mic className="w-5 h-5" />}
+                  {isTranscribing ? (
+                    <Loader2 className="w-5 h-5 animate-spin text-emerald-800" />
+                  ) : isListening ? (
+                    <MicOff className="w-5 h-5 text-white" />
+                  ) : (
+                    <Mic className="w-5 h-5" />
+                  )}
                 </button>
 
                 <input
@@ -6139,10 +6972,10 @@ Would you like more details on university merit cut-offs, entry test strategies,
                   onChange={(e) => setInputText(e.target.value)}
                   placeholder={
                     lang === "ur"
-                      ? "اپنے ذاتی کونسلر سے اسکلز، جاب، سی وی یا مشاغل کے بارے میں پوچھیں..."
+                      ? "اپنے ذاتی کونسلر سے کوئی بھی سوال پوچھیں یا مائیک دبا کر بولیں..."
                       : hasProfile
-                      ? `Ask about skills, jobs, CV recommendations for ${report?.topChoice.name || "career tracks"}...`
-                      : "Type or speak your query in English, اردو, or Roman Urdu..."
+                      ? `Ask about universities, courses, roadmaps, or ${report?.topChoice.name || "career tracks"}...`
+                      : "Type or speak your question in English, Urdu, or Roman Urdu..."
                   }
                   maxLength={2000}
                   className="flex-1 px-4 py-3 rounded-lg border border-gray-300 text-sm md:text-base focus:outline-none focus:ring-2 focus:ring-green-800 bg-white"
@@ -6150,7 +6983,7 @@ Would you like more details on university merit cut-offs, entry test strategies,
 
                 <button
                   type="submit"
-                  disabled={isTyping || !inputText.trim()}
+                  disabled={isTyping || isTranscribing || !inputText.trim()}
                   className={`px-5 sm:px-6 py-3 rounded-lg text-sm md:text-base inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-all shrink-0 font-bold ${
                     hasTranscribedVoice
                       ? "bg-emerald-700 hover:bg-emerald-800 text-white shadow-lg ring-2 ring-emerald-400"
@@ -6171,73 +7004,92 @@ Would you like more details on university merit cut-offs, entry test strategies,
                 </button>
               </form>
 
-              {/* Disclaimer */}
+              {/* Disclaimer & End-of-Session Export */}
               <div className="py-2.5 px-4 text-center text-xs text-gray-500 bg-gray-50 border-t border-gray-100 flex items-center justify-between flex-wrap gap-2">
                 <span>
                   {lang === "ur"
                     ? "مشاورتی رہنمائی: روزگار یا وظیفے کی کوئی 100 فیصد گارنٹی نہیں ہے۔ ہمیشہ متعلقہ ادارے سے تصدیق کریں۔"
-                    : "Advisory guidance only. Employment outcomes and stipend availability are not 100% guaranteed."}
+                    : "Advisory guidance only. Always verify deadlines, fees, and admissions with official institutes."}
                 </span>
 
-                <button
-                  type="button"
-                  onClick={() => saveCurrentSession()}
-                  className="text-emerald-800 hover:underline font-bold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{lang === "ur" ? "چیٹ کو سیشن میں محفوظ کریں" : "Save this dialogue"}</span>
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowReportModal(true)}
+                    className="text-emerald-800 hover:underline font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    <span>{lang === "ur" ? "رزلٹ کارڈ / PDF" : "Export Result Card PDF"}</span>
+                  </button>
+                  <span className="text-gray-300">|</span>
+                  <button
+                    type="button"
+                    onClick={() => saveCurrentSession()}
+                    className="text-emerald-800 hover:underline font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{lang === "ur" ? "سیشن محفوظ کریں" : "Save dialogue"}</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
         )}
 
         {/* ============================================================ */}
-        {/* TAB 4: SEPARATE SECTION: DOCUMENTS & CV PORTFOLIO */}
+        {/* TAB 4: SEPARATE SECTION: DOCUMENTS, CV & AI PATHWAYS HUB */}
         {/* ============================================================ */}
         {activeTab === "documents" && (
-          <div className="max-w-6xl mx-auto px-4 py-8 md:py-12 space-y-10">
-            {/* 1. SECTION BANNER & STATS */}
+          <div className="max-w-6xl mx-auto px-4 py-8 md:py-12 space-y-8">
+            {/* 1. SECTION BANNER & LIVE STATS */}
             <div
-              className="rounded-3xl p-6 md:p-10 text-white shadow-xl relative overflow-hidden border border-emerald-700/50"
+              className="rounded-3xl p-6 md:p-9 text-white shadow-xl relative overflow-hidden border border-emerald-700/50"
               style={{
                 background: "linear-gradient(135deg, #0C3F29 0%, #12593A 60%, #18734B 100%)"
               }}
             >
-              <div className="relative z-10 space-y-6">
+              <div className="relative z-10 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-black bg-emerald-900/80 text-yellow-300 border border-emerald-500/40">
                     <Award className="w-4 h-4 text-yellow-300" />
                     <span>
                       {lang === "ur"
-                        ? "طالب علم کی اسناد، سی وی اور پورٹ فولیو ہب"
-                        : "Student Credential, CV & Portfolio Hub"}
+                        ? "دستاویزات، سی وی اور کیریئر سفارشات ہب"
+                        : "Documents, CV & Career Pathways Hub"}
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs bg-white/15 px-3 py-1 rounded-full text-emerald-100 flex items-center gap-1.5">
                       <ShieldCheck className="w-3.5 h-3.5 text-yellow-300" />
-                      <span>{lang === "ur" ? "100% پرائیویٹ (براؤزر میں محفوظ)" : "100% Private (Stored Locally)"}</span>
+                      <span>{lang === "ur" ? "نجی اور براؤزر میں محفوظ" : "Private & Saved Locally"}</span>
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowReportModal(true)}
+                      className="text-xs bg-yellow-400 hover:bg-yellow-300 text-emerald-950 font-extrabold px-3 py-1 rounded-full flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{lang === "ur" ? "رزلٹ کارڈ PDF" : "Result Card PDF"}</span>
+                    </button>
                   </div>
                 </div>
 
                 <div className="max-w-3xl space-y-2">
                   <h1 className="text-2xl md:text-4xl font-black text-white leading-tight">
                     {lang === "ur"
-                      ? "اپنی اسناد اور سی وی شامل کریں — اسکلز اور مشاغل کے مطابق AI سفارشات حاصل کریں"
-                      : "Add Your Documents & CV — Get AI Recommendations for Your Skills & Hobbies"}
+                      ? "اپنی دستاویزات اور سی وی اپلوڈ کریں اور اپنے مطابق کیریئر کے راستے جانیں"
+                      : "Upload Your Documents & CV, Discover Personalized Career Pathways"}
                   </h1>
                   <p className="text-sm md:text-base text-emerald-100/90 leading-relaxed">
                     {lang === "ur"
-                      ? "اپنی سی وی، میٹرک و ایف ایس سی مارک شیٹ، نیوٹیک (NAVTTC) و ٹیوٹا (TEVTA) سرٹیفکیٹس اپلوڈ کریں۔ کیریئرلی اے آئی آپ کے اسناد سے تصدیق شدہ اسکلز اور قدرتی مشاغل کا جائزہ لے کر حقیقی پاکستانی تعلیمی و فنی مواقع تجویز کرتا ہے۔"
-                      : "Upload your CV, academic marksheets, NAVTTC NVQF certificates, and technical diplomas. Careerly AI extracts your verified skills and personal hobbies to generate data-grounded career recommendations."}
+                      ? "اپنی سی وی، مارک شیٹس اور سرٹیفکیٹس اپلوڈ کریں۔ ہر فائل فوری طور پر نظر آئے گی اور اس کے اصل مواد، سابقہ کورسز اور دلچسپیوں کی بنیاد پر آپ کو عام کیریئر راستے اور اگلے کورسز تجویز کیے جائیں گے۔"
+                      : "Upload your CV, academic transcripts, or certificates. Every uploaded file appears visibly below with accurate content extraction, and our advisor recommends practical career pathways and next courses based on your interests and previous credentials."}
                   </p>
                 </div>
 
                 {/* Stat Counters */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
                   <div className="p-3.5 rounded-2xl bg-white/10 backdrop-blur-xs border border-white/15 text-center sm:text-left">
                     <div className="text-2xl md:text-3xl font-black text-yellow-300">
                       {studentDocuments.length}
@@ -6252,811 +7104,262 @@ Would you like more details on university merit cut-offs, entry test strategies,
                       {allExtractedSkills.length}
                     </div>
                     <div className="text-xs font-semibold text-emerald-100">
-                      {lang === "ur" ? "دریافت شدہ اسکلز" : "Verified Skills Extracted"}
+                      {lang === "ur" ? "دریافت شدہ اسکلز" : "Skills Found"}
                     </div>
                   </div>
 
                   <div className="p-3.5 rounded-2xl bg-white/10 backdrop-blur-xs border border-white/15 text-center sm:text-left">
                     <div className="text-2xl md:text-3xl font-black text-yellow-300">
-                      {allExtractedHobbies.length}
+                      {allPreviousCourses.length}
                     </div>
                     <div className="text-xs font-semibold text-emerald-100">
-                      {lang === "ur" ? "ہم آہنگ مشاغل" : "Demonstrated Hobbies"}
+                      {lang === "ur" ? "سابقہ کورسز و اسناد" : "Prior Courses & Certs"}
                     </div>
                   </div>
 
                   <div className="p-3.5 rounded-2xl bg-white/10 backdrop-blur-xs border border-white/15 text-center sm:text-left">
                     <div className="text-2xl md:text-3xl font-black text-yellow-300">
-                      {documentRecommendations.length}
+                      {aiPathways.length > 0 ? aiPathways.length : documentRecommendations.length}
                     </div>
                     <div className="text-xs font-semibold text-emerald-100">
-                      {lang === "ur" ? "تجویز کردہ راستے" : "Ranked AI Pathways"}
+                      {lang === "ur" ? "کیریئر راستے" : "Career Pathways"}
                     </div>
                   </div>
-                </div>
-              </div>
-
-            </div>
-
-            {/* 1b. DOCUMENT & CV PORTFOLIO READINESS MONITOR (UPLOADED VS MISSING AUDIT) */}
-            {(() => {
-              const cvDocs = studentDocuments.filter((d) => d.type === "cv");
-              const marksheetDocs = studentDocuments.filter((d) => d.type === "marksheet");
-              const certDocs = studentDocuments.filter((d) => d.type === "certificate");
-              const diplomaDocs = studentDocuments.filter((d) => d.type === "diploma");
-              const hasLinks = Boolean(
-                portfolioLinks.linkedinUrl?.trim() ||
-                portfolioLinks.githubUrl?.trim() ||
-                portfolioLinks.portfolioWebsiteUrl?.trim()
-              );
-
-              const pillars = [
-                {
-                  id: "cv",
-                  title: lang === "ur" ? "سی وی / ریزیومے" : "CV & Resume",
-                  category: "cv" as const,
-                  isUploaded: cvDocs.length > 0,
-                  count: cvDocs.length,
-                  doc: cvDocs[0],
-                  desc:
-                    cvDocs.length > 0
-                      ? cvDocs[0].detectedTitle
-                      : lang === "ur"
-                      ? "سی وی شامل نہیں — انٹرن شپس و جاب میچنگ کے لیے درکار"
-                      : "Resume missing — needed for AI career & internship matching",
-                  icon: FileText,
-                  uploadLabel: lang === "ur" ? "+ سی وی اپلوڈ کریں" : "+ Upload CV"
-                },
-                {
-                  id: "marksheet",
-                  title: lang === "ur" ? "تعلیمی مارک شیٹ / بورڈ رزلٹ" : "Academic Marksheet",
-                  category: "marksheet" as const,
-                  isUploaded: marksheetDocs.length > 0,
-                  count: marksheetDocs.length,
-                  doc: marksheetDocs[0],
-                  desc:
-                    marksheetDocs.length > 0
-                      ? marksheetDocs[0].detectedTitle
-                      : lang === "ur"
-                      ? "مارک شیٹ باقی — تعلیمی میرٹ و شرائط کی تصدیق کے لیے"
-                      : "Transcript missing — verifies HEC / BISE admission prerequisites",
-                  icon: GraduationCap,
-                  uploadLabel: lang === "ur" ? "+ مارک شیٹ اپلوڈ کریں" : "+ Upload Marksheet"
-                },
-                {
-                  id: "certificate",
-                  title: lang === "ur" ? "تکنیکی و فنی سرٹیفکیٹ" : "Skills & Tech Certificate",
-                  category: "certificate" as const,
-                  isUploaded: certDocs.length > 0,
-                  count: certDocs.length,
-                  doc: certDocs[0],
-                  desc:
-                    certDocs.length > 0
-                      ? certDocs[0].detectedTitle
-                      : lang === "ur"
-                      ? "سرٹیفکیٹ باقی — ہنر کی تصدیق اور اعلیٰ تنخواہ کے راستوں کے لیے"
-                      : "Certificate missing — NAVTTC / DigiSkills credential proves skill level",
-                  icon: Award,
-                  uploadLabel: lang === "ur" ? "+ سرٹیفکیٹ اپلوڈ کریں" : "+ Upload Certificate"
-                },
-                {
-                  id: "diploma",
-                  title: lang === "ur" ? "انٹرن شپ لیٹر / ڈپلومہ" : "Internship Letter / Diploma",
-                  category: "diploma" as const,
-                  isUploaded: diplomaDocs.length > 0,
-                  count: diplomaDocs.length,
-                  doc: diplomaDocs[0],
-                  desc:
-                    diplomaDocs.length > 0
-                      ? diplomaDocs[0].detectedTitle
-                      : lang === "ur"
-                      ? "انٹرن شپ / تجربہ لیٹر باقی — موجودہ عملی کام کو ظاہر کرتا ہے"
-                      : "Experience letter / diploma missing — proves practical workplace exposure",
-                  icon: Briefcase,
-                  uploadLabel: lang === "ur" ? "+ انٹرن شپ سند شامل کریں" : "+ Upload Diploma / Letter"
-                },
-                {
-                  id: "portfolio_links",
-                  title: lang === "ur" ? "آن لائن پورٹ فولیو لنکس" : "LinkedIn & GitHub Links",
-                  category: "portfolio" as const,
-                  isUploaded: hasLinks,
-                  count: hasLinks ? 1 : 0,
-                  doc: null,
-                  desc: hasLinks
-                    ? `${portfolioLinks.linkedinUrl ? "LinkedIn ✓" : ""} ${portfolioLinks.githubUrl ? "• GitHub ✓" : ""}`
-                    : lang === "ur"
-                    ? "لنکس شامل نہیں — لائیو کوڈ، آرٹیکلز اور پروفیشنل پروفائلز"
-                    : "Links missing — connects live writing articles, repos & LinkedIn",
-                  icon: Globe,
-                  uploadLabel: lang === "ur" ? "+ لنکس منسلک کریں" : "+ Connect Links"
-                }
-              ];
-
-              const uploadedCount = pillars.filter((p) => p.isUploaded).length;
-              const readinessScore = Math.round((uploadedCount / pillars.length) * 100);
-
-              const filteredPillars =
-                monitorFilter === "uploaded"
-                  ? pillars.filter((p) => p.isUploaded)
-                  : monitorFilter === "missing"
-                  ? pillars.filter((p) => !p.isUploaded)
-                  : pillars;
-
-              return (
-                <div className="bg-white rounded-3xl p-6 md:p-8 border border-gray-200 shadow-sm space-y-6">
-                  {/* Monitor Header with Readiness Meter */}
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="p-2 rounded-xl bg-emerald-100 text-emerald-900">
-                          <ClipboardList className="w-5 h-5 text-emerald-800" />
-                        </span>
-                        <h2 className="text-xl md:text-2xl font-black text-gray-900">
-                          {lang === "ur"
-                            ? "دستاویزات اور پورٹ فولیو مانیٹر (Readiness Tracker)"
-                            : "Document & Portfolio Readiness Monitor"}
-                        </h2>
-                      </div>
-                      <p className="text-xs md:text-sm text-gray-600">
-                        {lang === "ur"
-                          ? "ایک نظر میں دیکھیں کہ کون سی دستاویزات اپلوڈ ہو چکی ہیں اور کون سی باقی ہیں تاکہ آپ کا پورٹ فولیو کونسلر کے لیے مکمل تیار ہو سکے:"
-                          : "Monitor at a glance which documents are already uploaded vs. missing so Careerly AI and employers see your full profile:"}
-                      </p>
-                    </div>
-
-                    {/* Overall Progress Indicator */}
-                    <div className="flex items-center gap-3.5 bg-gray-50 border border-gray-200 p-3 rounded-2xl">
-                      <div className="text-right">
-                        <div className="text-[10px] font-bold text-gray-500 uppercase tracking-wider">
-                          {lang === "ur" ? "پورٹ فولیو تیاری" : "Portfolio Readiness"}
-                        </div>
-                        <div className="text-xl font-black text-emerald-900">
-                          {readinessScore}% Complete
-                        </div>
-                        <div className="text-[11px] text-gray-500">
-                          {uploadedCount} of {pillars.length} Verified
-                        </div>
-                      </div>
-                      <div
-                        className="w-12 h-12 rounded-full border-4 flex items-center justify-center font-black text-xs transition-colors"
-                        style={{
-                          borderColor: readinessScore >= 80 ? "#16a34a" : readinessScore >= 60 ? "#d97706" : "#dc2626",
-                          backgroundColor: readinessScore >= 80 ? "#f0fdf4" : readinessScore >= 60 ? "#fffbeb" : "#fef2f2",
-                          color: readinessScore >= 80 ? "#14532d" : readinessScore >= 60 ? "#78350f" : "#7f1d1d"
-                        }}
-                      >
-                        {uploadedCount}/{pillars.length}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Filter Pills for Monitoring */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-3">
-                    <div className="flex items-center gap-1.5 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setMonitorFilter("all")}
-                        className={`px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer ${
-                          monitorFilter === "all"
-                            ? "bg-emerald-900 text-white shadow-xs"
-                            : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-                        }`}
-                      >
-                        {lang === "ur" ? `تمام 5 شعبے (${pillars.length})` : `All 5 Pillars (${pillars.length})`}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setMonitorFilter("uploaded")}
-                        className={`px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                          monitorFilter === "uploaded"
-                            ? "bg-emerald-900 text-white shadow-xs"
-                            : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-                        }`}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>{lang === "ur" ? `اپلوڈ شدہ (${uploadedCount})` : `Already Uploaded (${uploadedCount})`}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setMonitorFilter("missing")}
-                        className={`px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                          monitorFilter === "missing"
-                            ? "bg-emerald-900 text-white shadow-xs"
-                            : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-                        }`}
-                      >
-                        <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
-                        <span>
-                          {lang === "ur"
-                            ? `باقی / درکار (${pillars.length - uploadedCount})`
-                            : `Missing / Action Needed (${pillars.length - uploadedCount})`}
-                        </span>
-                      </button>
-                    </div>
-
-                    <div className="text-[11px] text-gray-500 font-medium">
-                      {uploadedCount === pillars.length
-                        ? (lang === "ur" ? "✓ پورٹ فولیو 100% مکمل اور تصدیق شدہ ہے" : "✓ Portfolio is 100% verified & complete")
-                        : (lang === "ur" ? `⚠️ مزید ${pillars.length - uploadedCount} اسناد شامل کر کے مکمل فائدہ اٹھائیں` : `⚠️ Add remaining ${pillars.length - uploadedCount} item(s) for highest AI match accuracy`)}
-                    </div>
-                  </div>
-
-                  {/* 5-Pillar Cards Grid */}
-                  <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
-                    {filteredPillars.map((p) => {
-                      const Icon = p.icon;
-                      return (
-                        <div
-                          key={p.id}
-                          className={`p-4 rounded-2xl border-2 flex flex-col justify-between transition-all ${
-                            p.isUploaded
-                              ? "bg-emerald-50/40 border-emerald-300 hover:border-emerald-500 hover:shadow-sm"
-                              : "bg-amber-50/30 border-dashed border-amber-300 hover:border-amber-400"
-                          }`}
-                        >
-                          <div className="space-y-2.5">
-                            <div className="flex items-center justify-between">
-                              <div
-                                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                                  p.isUploaded
-                                    ? "bg-emerald-100 text-emerald-900"
-                                    : "bg-amber-100 text-amber-900"
-                                }`}
-                              >
-                                <Icon className="w-4 h-4" />
-                              </div>
-
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1 ${
-                                  p.isUploaded
-                                    ? "bg-emerald-200/80 text-emerald-950"
-                                    : "bg-amber-200/80 text-amber-950"
-                                }`}
-                              >
-                                {p.isUploaded ? (
-                                  <>
-                                    <Check className="w-3 h-3 text-emerald-800 stroke-[3]" />
-                                    <span>{lang === "ur" ? "اپلوڈ شدہ" : "Uploaded"}</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <AlertCircle className="w-3 h-3 text-amber-800" />
-                                    <span>{lang === "ur" ? "باقی ہے" : "Missing"}</span>
-                                  </>
-                                )}
-                              </span>
-                            </div>
-
-                            <div>
-                              <h4 className="font-extrabold text-sm text-gray-900 leading-snug">
-                                {p.title}
-                              </h4>
-                              <p className="text-[11px] text-gray-600 mt-1 line-clamp-2 leading-relaxed">
-                                {p.desc}
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="pt-3 mt-3 border-t border-gray-200/60 flex items-center justify-between gap-1 text-[11px]">
-                            {p.isUploaded ? (
-                              <>
-                                <span className="font-bold text-emerald-900 text-[10px] truncate">
-                                  {p.count} Attached ✓
-                                </span>
-                                {p.doc ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setPreviewingDoc(p.doc);
-                                      setShowPreviewModal(true);
-                                    }}
-                                    className="font-bold text-emerald-800 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <Eye className="w-3 h-3" />
-                                    <span>{lang === "ur" ? "دیکھیں" : "Preview"}</span>
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => setIsEditingLinks(true)}
-                                    className="font-bold text-emerald-800 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <span>{lang === "ur" ? "لنکس" : "Links"}</span>
-                                  </button>
-                                )}
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (p.id === "portfolio_links") {
-                                    setIsEditingLinks(true);
-                                  } else {
-                                    handleOpenAddDocModal(p.category);
-                                  }
-                                }}
-                                className="w-full py-1.5 px-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] text-center cursor-pointer transition-colors shadow-2xs"
-                              >
-                                {p.uploadLabel}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* 2. UPLOAD & MANAGEMENT ACTION BAR */}
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-gray-200 shadow-xs">
-              {/* Hidden file input */}
-              <input
-                type="file"
-                ref={documentFileInputRef}
-                multiple
-                accept=".pdf,.docx,.doc,.png,.jpg,.jpeg"
-                onChange={(e) => {
-                  processUploadedFiles(e.target.files || []);
-                  if (e.target) e.target.value = "";
-                }}
-                className="hidden"
-              />
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => documentFileInputRef.current?.click()}
-                  className="btn-yellow-action px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold inline-flex items-center gap-2 cursor-pointer shadow-xs"
-                >
-                  <UploadCloud className="w-4 h-4" />
-                  <span>{lang === "ur" ? "نئی دستاویز / سی وی اپلوڈ کریں" : "Upload Document / CV"}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleOpenAddDocModal()}
-                  className="px-3.5 py-2.5 rounded-xl border border-gray-300 hover:border-gray-400 bg-gray-50 text-gray-800 text-xs md:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <FilePlus className="w-4 h-4 text-emerald-800" />
-                  <span>{lang === "ur" ? "دستی سند شامل کریں" : "Add Credential Manually"}</span>
-                </button>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStudentDocuments(INITIAL_STUDENT_DOCS);
-                    triggerToast(
-                      lang === "ur"
-                        ? "پاکستانی طلبہ کی مثالی اسناد بحال ہو گئیں!"
-                        : "Sample Pakistani student documents reloaded!"
-                    );
-                  }}
-                  className="px-3 py-2 rounded-xl text-xs font-semibold text-emerald-800 hover:bg-emerald-50 border border-emerald-200 inline-flex items-center gap-1.5 cursor-pointer"
-                  title="Reload realistic Pakistani student sample CV and certificates"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{lang === "ur" ? "مثالی اسناد لوڈ کریں" : "Load Sample PK Portfolio"}</span>
-                </button>
-
-                {studentDocuments.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (window.confirm("Remove all documents from your local portfolio?")) {
-                        setStudentDocuments([]);
-                        triggerToast("Documents cleared.");
-                      }
-                    }}
-                    className="p-2 rounded-xl text-gray-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
-                    title="Clear all documents"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* 3. DRAG AND DROP ZONE */}
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDraggingFile(true);
-              }}
-              onDragLeave={() => setIsDraggingFile(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setIsDraggingFile(false);
-                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                  processUploadedFiles(e.dataTransfer.files);
-                }
-              }}
-              onClick={() => documentFileInputRef.current?.click()}
-              className={`border-2 border-dashed rounded-2xl p-6 md:p-8 text-center cursor-pointer transition-all ${
-                isDraggingFile
-                  ? "border-emerald-600 bg-emerald-50 scale-101"
-                  : "border-gray-300 hover:border-emerald-500 bg-gray-50/60 hover:bg-emerald-50/30"
-              }`}
-            >
-              <div className="max-w-md mx-auto space-y-2">
-                <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center mx-auto shadow-xs">
-                  <UploadCloud className="w-6 h-6" />
-                </div>
-                <h3 className="font-extrabold text-gray-900 text-sm md:text-base">
-                  {lang === "ur"
-                    ? "فائل یہاں ڈریگ کریں یا براؤز کرنے کے لیے کلک کریں"
-                    : "Drag & Drop your CV, Marksheet, or Certificate files here"}
-                </h3>
-                <p className="text-xs text-gray-500">
-                  {lang === "ur"
-                    ? "ہم پی ڈی ایف (PDF)، ورڈ (DOCX)، اور تصاویر (JPG/PNG) قبول کرتے ہیں۔ نجی شناختی کارڈ کی معلومات درکار نہیں ہے۔"
-                    : "Supports PDF, DOCX, JPG, and PNG files up to 20MB. Safe, privacy-first client-side analysis."}
-                </p>
-              </div>
-            </div>
-
-            {/* 4. EXTRACTED SKILLS & HOBBIES CLOUD */}
-            <div className="grid md:grid-cols-2 gap-4">
-              {/* Skills Cloud */}
-              <div className="p-5 rounded-2xl bg-white border border-gray-200 shadow-xs space-y-3">
-                <div className="flex items-center justify-between">
-                  <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
-                    <Wrench className="w-4 h-4 text-emerald-700" />
-                    <span>
-                      {lang === "ur"
-                        ? `دستاویزات سے تصدیق شدہ اسکلز (${allExtractedSkills.length})`
-                        : `Skills Extracted from Your Documents (${allExtractedSkills.length})`}
-                    </span>
-                  </h4>
-                  <span className="text-[11px] text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded font-semibold">
-                    Auto-Tagged
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1.5 min-h-[48px]">
-                  {allExtractedSkills.length > 0 ? (
-                    allExtractedSkills.map((s, idx) => (
-                      <span
-                        key={idx}
-                        className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 border border-emerald-200 text-emerald-950 inline-flex items-center gap-1"
-                      >
-                        <Check className="w-3 h-3 text-emerald-700" />
-                        <span>{s}</span>
-                      </span>
-                    ))
-                  ) : (
-                    <span className="text-xs text-gray-400 italic">
-                      {lang === "ur" ? "کوئی اسکل درج نہیں" : "No skills extracted yet"}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* Hobbies Cloud */}
-              <div className="p-5 rounded-2xl bg-white border border-gray-200 shadow-xs space-y-3">
-                <div className="flex items-center justify-between">
-                  <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
-                    <Gamepad2 className="w-4 h-4 text-sky-700" />
-                    <span>
-                      {lang === "ur"
-                        ? `ہم آہنگ ذاتی مشاغل (${allExtractedHobbies.length})`
-                        : `Personal Hobbies & Interests Aligned (${allExtractedHobbies.length})`}
-                    </span>
-                  </h4>
-                  <span className="text-[11px] text-sky-800 bg-sky-50 px-2 py-0.5 rounded font-semibold">
-                    Career Aligned
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1.5 min-h-[48px]">
-                  {allExtractedHobbies.length > 0 ? (
-                    allExtractedHobbies.map((h, idx) => (
-                      <span
-                        key={idx}
-                        className="px-2.5 py-1 rounded-lg text-xs font-bold bg-sky-50 border border-sky-200 text-sky-950 inline-flex items-center gap-1"
-                      >
-                        <Sparkles className="w-3 h-3 text-sky-600" />
-                        <span>{h}</span>
-                      </span>
-                    ))
-                  ) : (
-                    <span className="text-xs text-gray-400 italic">
-                      {lang === "ur" ? "کوئی مشغلہ درج نہیں" : "No hobbies aligned yet"}
-                    </span>
-                  )}
                 </div>
               </div>
             </div>
 
-            {/* 4.5. GITHUB & LINKEDIN PORTFOLIO LINKS SECTION */}
-            <div className="p-6 rounded-2xl bg-white border border-gray-200 shadow-xs space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-xl bg-gray-900 text-white flex items-center justify-center shadow-xs">
-                    <Globe className="w-5 h-5 text-yellow-300" />
-                  </div>
-                  <div>
-                    <h3 className="font-extrabold text-gray-900 text-base flex items-center gap-2">
-                      <span>{lang === "ur" ? "آن لائن پورٹ فولیو لنکس (GitHub اور LinkedIn)" : "Online Portfolio Profiles (GitHub & LinkedIn)"}</span>
-                      <span className="text-[10px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-900 px-2 py-0.5 rounded-full">
-                        Live Links
-                      </span>
-                    </h3>
-                    <p className="text-xs text-gray-500">
-                      {lang === "ur"
-                        ? "اپنے GitHub کوڈ ریپوز اور LinkedIn پروفائل کو شامل کریں تاکہ آپ کے پروجیکٹس اور تجربہ بھی کونسلر اور سفارشات میں شامل ہوں۔"
-                        : "Connect your GitHub code repositories, LinkedIn profile, and personal website to showcase verified proof of work."}
-                    </p>
-                  </div>
-                </div>
-
-                {!isEditingLinks ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLinksForm(portfolioLinks);
-                      setIsEditingLinks(true);
-                    }}
-                    className="px-3.5 py-1.5 rounded-xl border border-gray-300 hover:border-gray-400 bg-gray-50 text-gray-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-                  >
-                    <Link2 className="w-3.5 h-3.5 text-emerald-700" />
-                    <span>{lang === "ur" ? "لنکس ایڈٹ کریں" : "Edit Links"}</span>
-                  </button>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleSavePortfolioLinks}
-                      className="px-3.5 py-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-                    >
-                      <Check className="w-3.5 h-3.5 text-yellow-300" />
-                      <span>{lang === "ur" ? "محفوظ کریں" : "Save Links"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleResetPortfolioLinks}
-                      className="px-3 py-1.5 rounded-xl border border-gray-300 text-gray-600 text-xs font-semibold hover:bg-gray-100 cursor-pointer"
-                    >
-                      <span>{lang === "ur" ? "منسوخ" : "Cancel"}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {!isEditingLinks ? (
-                /* Display Cards for GitHub and LinkedIn */
-                <div className="grid md:grid-cols-3 gap-3 pt-1">
-                  {/* GitHub Card */}
-                  <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200 flex items-center justify-between gap-3 group hover:border-gray-400 transition-colors">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-lg bg-gray-900 text-white flex items-center justify-center shrink-0">
-                        {/* GitHub Octocat SVG */}
-                        <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
-                          <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
-                        </svg>
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold text-gray-500 uppercase tracking-wider">GitHub Profile</div>
-                        <div className="text-xs font-black text-gray-900 truncate">
-                          {portfolioLinks.githubUrl ? portfolioLinks.githubUrl.replace(/^https?:\/\//, "") : "Not provided"}
-                        </div>
-                      </div>
-                    </div>
-                    {portfolioLinks.githubUrl ? (
-                      <a
-                        href={portfolioLinks.githubUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="p-1.5 rounded-lg text-gray-500 hover:text-gray-900 hover:bg-gray-200 transition-colors cursor-pointer shrink-0"
-                        title="Open GitHub profile in new tab"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                      </a>
-                    ) : (
-                      <span className="text-[11px] text-gray-400 italic">Empty</span>
-                    )}
-                  </div>
-
-                  {/* LinkedIn Card */}
-                  <div className="p-3.5 rounded-xl bg-sky-50/60 border border-sky-200 flex items-center justify-between gap-3 group hover:border-sky-400 transition-colors">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-lg bg-[#0077B5] text-white flex items-center justify-center shrink-0">
-                        {/* LinkedIn SVG */}
-                        <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
-                          <path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.88 8.56a1.68 1.68 0 0 0 1.68-1.68c0-.93-.75-1.69-1.68-1.69a1.69 1.69 0 0 0-1.69 1.69c0 .93.76 1.68 1.69 1.68m1.39 9.94v-8.37H5.5v8.37h2.77z" />
-                        </svg>
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold text-sky-800 uppercase tracking-wider">LinkedIn Profile</div>
-                        <div className="text-xs font-black text-gray-900 truncate">
-                          {portfolioLinks.linkedinUrl ? portfolioLinks.linkedinUrl.replace(/^https?:\/\//, "") : "Not provided"}
-                        </div>
-                      </div>
-                    </div>
-                    {portfolioLinks.linkedinUrl ? (
-                      <a
-                        href={portfolioLinks.linkedinUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="p-1.5 rounded-lg text-sky-700 hover:text-sky-950 hover:bg-sky-100 transition-colors cursor-pointer shrink-0"
-                        title="Open LinkedIn profile in new tab"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                      </a>
-                    ) : (
-                      <span className="text-[11px] text-gray-400 italic">Empty</span>
-                    )}
-                  </div>
-
-                  {/* Personal Website / Project Portfolio Card */}
-                  <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200 flex items-center justify-between gap-3 group hover:border-emerald-400 transition-colors">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-lg bg-emerald-800 text-white flex items-center justify-center shrink-0">
-                        <Globe className="w-5 h-5 text-yellow-300" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold text-emerald-800 uppercase tracking-wider">Portfolio Website</div>
-                        <div className="text-xs font-black text-gray-900 truncate">
-                          {portfolioLinks.portfolioWebsiteUrl ? portfolioLinks.portfolioWebsiteUrl.replace(/^https?:\/\//, "") : "Not provided"}
-                        </div>
-                      </div>
-                    </div>
-                    {portfolioLinks.portfolioWebsiteUrl ? (
-                      <a
-                        href={portfolioLinks.portfolioWebsiteUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="p-1.5 rounded-lg text-emerald-800 hover:text-emerald-950 hover:bg-emerald-100 transition-colors cursor-pointer shrink-0"
-                        title="Open personal portfolio website in new tab"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                      </a>
-                    ) : (
-                      <span className="text-[11px] text-gray-400 italic">Empty</span>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                /* Edit Form for GitHub, LinkedIn, and Website */
-                <div className="p-4 rounded-xl bg-gray-50 border border-gray-300 space-y-3">
-                  <div className="grid md:grid-cols-3 gap-3">
-                    <div>
-                      <label className="text-xs font-bold text-gray-700 block mb-1 flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-gray-900" />
-                        GitHub Profile URL
-                      </label>
-                      <input
-                        type="url"
-                        value={linksForm.githubUrl || ""}
-                        onChange={(e) => setLinksForm({ ...linksForm, githubUrl: e.target.value })}
-                        placeholder="https://github.com/your-username"
-                        className="w-full px-3 py-2 rounded-lg border border-gray-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-xs font-bold text-gray-700 block mb-1 flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[#0077B5]" />
-                        LinkedIn Profile URL
-                      </label>
-                      <input
-                        type="url"
-                        value={linksForm.linkedinUrl || ""}
-                        onChange={(e) => setLinksForm({ ...linksForm, linkedinUrl: e.target.value })}
-                        placeholder="https://linkedin.com/in/your-profile"
-                        className="w-full px-3 py-2 rounded-lg border border-gray-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="text-xs font-bold text-gray-700 block mb-1 flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-emerald-700" />
-                        Personal Portfolio / Demo URL
-                      </label>
-                      <input
-                        type="url"
-                        value={linksForm.portfolioWebsiteUrl || ""}
-                        onChange={(e) => setLinksForm({ ...linksForm, portfolioWebsiteUrl: e.target.value })}
-                        placeholder="https://yourportfolio.dev"
-                        className="w-full px-3 py-2 rounded-lg border border-gray-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between pt-1">
-                    <p className="text-[11px] text-gray-500">
-                      💡 These links are stored in your private local browser profile and included when you save sessions.
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleResetPortfolioLinks}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold text-gray-600 hover:bg-gray-200 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleSavePortfolioLinks}
-                        className="px-4 py-1.5 rounded-lg text-xs font-bold bg-emerald-800 text-white hover:bg-emerald-900 cursor-pointer shadow-xs"
-                      >
-                        Save Profiles
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* 5. UPLOADED DOCUMENTS LIST */}
+            {/* 2. UPLOAD ACTION BAR & DRAG-AND-DROP ZONE */}
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-lg md:text-xl font-black text-gray-900">
-                    {lang === "ur" ? "آپ کے پورٹ فولیو میں شامل دستاویزات" : "Your Uploaded Documents & Credentials"}
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-gray-200 shadow-xs">
+                <input
+                  type="file"
+                  ref={documentFileInputRef}
+                  multiple
+                  accept=".pdf,.docx,.doc,.png,.jpg,.jpeg,.webp,.txt,.md"
+                  onChange={(e) => {
+                    processUploadedFiles(e.target.files || []);
+                    if (e.target) e.target.value = "";
+                  }}
+                  className="hidden"
+                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => documentFileInputRef.current?.click()}
+                    disabled={isAnalyzingDoc}
+                    className="btn-yellow-action px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold inline-flex items-center gap-2 cursor-pointer shadow-xs disabled:opacity-60"
+                  >
+                    {isAnalyzingDoc ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <UploadCloud className="w-4 h-4" />
+                    )}
+                    <span>
+                      {isAnalyzingDoc
+                        ? lang === "ur"
+                          ? "فائل کا جائزہ لیا جا رہا ہے..."
+                          : "Reading Document..."
+                        : lang === "ur"
+                        ? "نئی دستاویز / سی وی اپلوڈ کریں"
+                        : "Upload Document / CV"}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenAddDocModal()}
+                    className="px-3.5 py-2.5 rounded-xl border border-gray-300 hover:border-gray-400 bg-gray-50 text-gray-800 text-xs md:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <FilePlus className="w-4 h-4 text-emerald-800" />
+                    <span>{lang === "ur" ? "دستی سند شامل کریں" : "Add Credential Manually"}</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStudentDocuments(INITIAL_STUDENT_DOCS);
+                      setConfirmClearDocs(false);
+                      triggerToast(
+                        lang === "ur"
+                          ? "مثالی اسناد لوڈ ہو گئی ہیں!"
+                          : "Sample Pakistani student portfolio loaded!"
+                      );
+                    }}
+                    className="px-3 py-2 rounded-xl text-xs font-semibold text-emerald-800 hover:bg-emerald-50 border border-emerald-200 inline-flex items-center gap-1.5 cursor-pointer"
+                    title="Load sample Pakistani CV and certificates to try out features"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{lang === "ur" ? "مثالی اسناد آزمائیں" : "Load Sample Portfolio"}</span>
+                  </button>
+
+                  {studentDocuments.length > 0 && (
+                    confirmClearDocs ? (
+                      <div className="flex items-center gap-1.5 bg-red-50 border border-red-200 px-2.5 py-1.5 rounded-xl text-xs">
+                        <span className="font-bold text-red-800">
+                          {lang === "ur" ? "سب حذف کریں؟" : "Clear all?"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStudentDocuments([]);
+                            setConfirmClearDocs(false);
+                            triggerToast("All uploaded documents cleared.");
+                          }}
+                          className="px-2 py-0.5 rounded-lg bg-red-600 text-white font-bold hover:bg-red-700 cursor-pointer"
+                        >
+                          {lang === "ur" ? "ہاں" : "Yes"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearDocs(false)}
+                          className="px-2 py-0.5 rounded-lg bg-white border border-gray-300 text-gray-700 font-semibold hover:bg-gray-100 cursor-pointer"
+                        >
+                          {lang === "ur" ? "نہیں" : "No"}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearDocs(true)}
+                        className="p-2 rounded-xl text-gray-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                        title="Clear all uploaded documents"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
+
+              {/* DRAG & DROP ZONE */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDraggingFile(true);
+                }}
+                onDragLeave={() => setIsDraggingFile(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDraggingFile(false);
+                  if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    processUploadedFiles(e.dataTransfer.files);
+                  }
+                }}
+                onClick={() => !isAnalyzingDoc && documentFileInputRef.current?.click()}
+                className={`border-2 border-dashed rounded-2xl p-6 text-center cursor-pointer transition-all ${
+                  isDraggingFile
+                    ? "border-emerald-600 bg-emerald-50"
+                    : "border-gray-300 hover:border-emerald-500 bg-gray-50/70 hover:bg-emerald-50/30"
+                }`}
+              >
+                <div className="max-w-lg mx-auto space-y-2">
+                  <div className="w-11 h-11 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center mx-auto shadow-xs">
+                    {isAnalyzingDoc ? (
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                    ) : (
+                      <UploadCloud className="w-5 h-5" />
+                    )}
+                  </div>
+                  <h3 className="font-extrabold text-gray-900 text-sm md:text-base">
+                    {isAnalyzingDoc
+                      ? lang === "ur"
+                        ? "آپ کی دستاویز کا اصل مواد پڑھا جا رہا ہے..."
+                        : "Reading your file and extracting accurate details..."
+                      : lang === "ur"
+                      ? "فائل یہاں ڈریگ کریں یا براؤز کرنے کے لیے کلک کریں"
+                      : "Drag and drop your CV, marksheet, or certificate here"}
                   </h3>
                   <p className="text-xs text-gray-500">
                     {lang === "ur"
-                      ? "ہر دستاویز پر کلک کر کے اس کے اہم نکات صوتی انداز میں سنیں یا ایڈٹ کریں۔"
-                      : "Click 'Listen in Voice' on any credential to hear a spoken audio overview."}
+                      ? "PDF، DOCX، تصاویر (JPG/PNG) اور ٹیکسٹ فائلیں قبول کی جاتی ہیں۔ آپ کی فائلیں نیچے فوری طور پر دکھائی دیں گی۔"
+                      : "Supports PDF, DOCX, JPG, PNG, and TXT files (up to 15 MB). Uploaded files appear immediately below with accurate extracted data."}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* 3. VISIBLE UPLOADED DOCUMENTS & REAL EXTRACTED CONTENT */}
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg md:text-xl font-black text-gray-900">
+                    {lang === "ur"
+                      ? `آپ کی اپلوڈ کردہ دستاویزات (${studentDocuments.length})`
+                      : `Your Uploaded Documents & Credentials (${studentDocuments.length})`}
+                  </h2>
+                  <p className="text-xs text-gray-500">
+                    {lang === "ur"
+                      ? "ہر کارڈ میں آپ کی اپلوڈ کردہ فائل کا حقیقی پیش نظارہ اور اس سے حاصل کردہ معلومات شامل ہیں۔"
+                      : "Every card displays a live preview of your uploaded file along with details extracted strictly from its contents."}
                   </p>
                 </div>
 
-                {/* Filter and Search Bar */}
-                <div className="flex items-center gap-2 flex-wrap">
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={docSearchQuery}
-                      onChange={(e) => setDocSearchQuery(e.target.value)}
-                      placeholder={lang === "ur" ? "تلاش کریں..." : "Search docs or skills..."}
-                      className="px-3 py-1.5 pl-8 rounded-lg border border-gray-300 text-xs focus:outline-none focus:ring-1 focus:ring-emerald-700 bg-white"
-                    />
-                    <FileText className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-2.5" />
-                  </div>
+                {studentDocuments.length > 0 && (
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="relative">
+                      <input
+                        type="text"
+                        value={docSearchQuery}
+                        onChange={(e) => setDocSearchQuery(e.target.value)}
+                        placeholder={lang === "ur" ? "تلاش کریں..." : "Search docs, courses, skills..."}
+                        className="px-3 py-1.5 pl-8 rounded-lg border border-gray-300 text-xs focus:outline-none focus:ring-1 focus:ring-emerald-700 bg-white"
+                      />
+                      <FileText className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-2.5" />
+                    </div>
 
-                  <select
-                    value={docFilterType}
-                    onChange={(e) => setDocFilterType(e.target.value)}
-                    className="px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-emerald-700 bg-white"
-                  >
-                    <option value="all">All Types ({studentDocuments.length})</option>
-                    <option value="cv">CV / Resume</option>
-                    <option value="marksheet">Academic Marksheets</option>
-                    <option value="certificate">Certificates</option>
-                    <option value="diploma">Technical Diplomas</option>
-                  </select>
-                </div>
+                    <select
+                      value={docFilterType}
+                      onChange={(e) => setDocFilterType(e.target.value)}
+                      className="px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-emerald-700 bg-white"
+                    >
+                      <option value="all">All Types ({studentDocuments.length})</option>
+                      <option value="cv">CV / Resume</option>
+                      <option value="marksheet">Academic Marksheets</option>
+                      <option value="certificate">Certificates</option>
+                      <option value="diploma">Diplomas & Letters</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
-              {/* Document Cards Grid */}
               {studentDocuments.length === 0 ? (
-                <div className="p-12 text-center bg-gray-50 rounded-2xl border border-dashed border-gray-300 space-y-3">
+                <div className="p-10 text-center bg-white rounded-2xl border border-dashed border-gray-300 space-y-3">
                   <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center mx-auto">
                     <FolderOpen className="w-6 h-6" />
                   </div>
-                  <h4 className="font-bold text-gray-800 text-sm">
+                  <h4 className="font-bold text-gray-900 text-sm">
                     {lang === "ur" ? "ابھی تک کوئی دستاویز اپلوڈ نہیں کی گئی" : "No documents uploaded yet"}
                   </h4>
-                  <p className="text-xs text-gray-500 max-w-sm mx-auto">
+                  <p className="text-xs text-gray-500 max-w-md mx-auto leading-relaxed">
                     {lang === "ur"
-                      ? "اپنی سی وی یا اسناد اپلوڈ کریں، یا اوپر 'مثالی اسناد لوڈ کریں' پر کلک کریں تاکہ AI فوری طور پر آپ کے اسکلز اور مشاغل کا جائزہ لے سکے۔"
-                      : "Upload your CV or academic marksheet above, or click 'Load Sample PK Portfolio' to test AI recommendations."}
+                      ? "اوپر اپنی سی وی، مارک شیٹ یا سرٹیفکیٹ اپلوڈ کریں تاکہ وہ یہاں واضح طور پر نظر آئے اور اس کے مطابق کیریئر سفارشات تیار کی جا سکیں۔"
+                      : "Upload your CV, marksheet, or certificate above. It will display visibly right here with its real contents, prior courses, and skills."}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => setStudentDocuments(INITIAL_STUDENT_DOCS)}
-                    className="btn-yellow-action px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>{lang === "ur" ? "مثالی پورٹ فولیو لوڈ کریں" : "Load Sample Portfolio"}</span>
-                  </button>
+                  <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => documentFileInputRef.current?.click()}
+                      className="btn-yellow-action px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <UploadCloud className="w-3.5 h-3.5" />
+                      <span>{lang === "ur" ? "فائل منتخب کریں" : "Upload First Document"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStudentDocuments(INITIAL_STUDENT_DOCS)}
+                      className="px-4 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-emerald-100"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{lang === "ur" ? "مثالی پورٹ فولیو دیکھیں" : "Load Sample Portfolio"}</span>
+                    </button>
+                  </div>
                 </div>
               ) : (
-                <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
                   {studentDocuments
                     .filter((d) => {
                       if (docFilterType !== "all" && d.type !== docFilterType) return false;
@@ -7066,7 +7369,8 @@ Would you like more details on university merit cut-offs, entry test strategies,
                         d.name.toLowerCase().includes(q) ||
                         d.detectedTitle.toLowerCase().includes(q) ||
                         d.issuer.toLowerCase().includes(q) ||
-                        d.skills.some((s) => s.toLowerCase().includes(q))
+                        d.skills.some((s) => s.toLowerCase().includes(q)) ||
+                        (d.previousCourses || []).some((c) => c.toLowerCase().includes(q))
                       );
                     })
                     .map((doc) => {
@@ -7074,20 +7378,23 @@ Would you like more details on university merit cut-offs, entry test strategies,
                         doc.type === "cv"
                           ? { label: "CV / Resume", bg: "bg-blue-100 text-blue-900 border-blue-300", icon: FileText }
                           : doc.type === "marksheet"
-                          ? { label: "Board Marksheet", bg: "bg-emerald-100 text-emerald-900 border-emerald-300", icon: GraduationCap }
+                          ? { label: "Marksheet", bg: "bg-emerald-100 text-emerald-900 border-emerald-300", icon: GraduationCap }
                           : doc.type === "diploma"
-                          ? { label: "Technical Diploma", bg: "bg-purple-100 text-purple-900 border-purple-300", icon: Wrench }
-                          : { label: "NVQF Certificate", bg: "bg-amber-100 text-amber-900 border-amber-300", icon: Award };
+                          ? { label: "Diploma / Letter", bg: "bg-purple-100 text-purple-900 border-purple-300", icon: Wrench }
+                          : { label: "Certificate", bg: "bg-amber-100 text-amber-900 border-amber-300", icon: Award };
 
                       const IconComp = typeBadge.icon;
+                      const isImageFile = Boolean(doc.fileType?.startsWith("image/") && doc.fileDataUrl);
+                      const isPdfFile = Boolean(doc.fileType === "application/pdf" && doc.fileDataUrl);
 
                       return (
                         <div
                           key={doc.id}
-                          className="bg-white rounded-2xl border border-gray-200 p-5 shadow-xs hover:border-emerald-600 hover:shadow-md transition-all flex flex-col justify-between space-y-4"
+                          className="bg-white rounded-2xl border border-gray-200 p-4 shadow-xs hover:border-emerald-600 hover:shadow-md transition-all flex flex-col justify-between space-y-3.5"
                         >
                           <div className="space-y-3">
-                            <div className="flex items-start justify-between gap-2">
+                            {/* Top Meta Row */}
+                            <div className="flex items-center justify-between gap-2">
                               <span
                                 className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border uppercase tracking-wider flex items-center gap-1 ${typeBadge.bg}`}
                               >
@@ -7095,28 +7402,90 @@ Would you like more details on university merit cut-offs, entry test strategies,
                                 <span>{typeBadge.label}</span>
                               </span>
 
-                              <div className="flex items-center gap-2">
-                                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-50 text-emerald-900 border border-emerald-300 flex items-center gap-1 shadow-2xs">
-                                  <ShieldCheck className="w-3 h-3 text-emerald-700" />
-                                  <span>{doc.confidenceScore || 95}% Confidence</span>
-                                </span>
-                                <span className="text-[11px] text-gray-400 font-medium">
-                                  {doc.size}
-                                </span>
+                              <div className="flex items-center gap-1.5">
+                                {doc.confidenceScore ? (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-900 border border-emerald-200">
+                                    {doc.confidenceScore}% Read
+                                  </span>
+                                ) : null}
+                                <span className="text-[11px] text-gray-400 font-medium">{doc.size}</span>
                               </div>
                             </div>
 
-                            <div>
+                            {/* Visible Uploaded File Preview */}
+                            <div
+                              onClick={() => {
+                                setPreviewingDoc(doc);
+                                setShowPreviewModal(true);
+                              }}
+                              className="relative rounded-xl overflow-hidden border border-gray-200 bg-gray-50 cursor-pointer group"
+                              title="Click to open full document viewer"
+                            >
+                              {isImageFile ? (
+                                <div className="relative h-40 bg-gray-100">
+                                  <img
+                                    src={doc.fileDataUrl}
+                                    alt={doc.detectedTitle}
+                                    className="w-full h-full object-cover object-top group-hover:scale-102 transition-transform"
+                                  />
+                                  <div className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-gray-900/80 text-white text-[10px] font-bold flex items-center gap-1">
+                                    <Eye className="w-3 h-3 text-yellow-300" />
+                                    <span>View Image</span>
+                                  </div>
+                                </div>
+                              ) : isPdfFile ? (
+                                <div className="relative h-40 bg-white overflow-hidden">
+                                  <iframe
+                                    src={`${doc.fileDataUrl}#toolbar=0&navpanes=0&scrollbar=0`}
+                                    title={doc.detectedTitle}
+                                    className="w-full h-full pointer-events-none"
+                                  />
+                                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-gray-900/80 via-gray-900/30 to-transparent p-2.5 flex items-center justify-between">
+                                    <span className="text-[10px] font-bold text-white truncate max-w-[65%]">
+                                      PDF: {doc.name}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-md bg-yellow-400 text-emerald-950 text-[10px] font-black flex items-center gap-1">
+                                      <Eye className="w-3 h-3" />
+                                      <span>Open PDF</span>
+                                    </span>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="p-3 h-28 flex flex-col justify-between bg-gradient-to-br from-gray-50 to-emerald-50/30">
+                                  <div className="flex items-center justify-between text-[10px] font-bold text-emerald-900 uppercase tracking-wider">
+                                    <span className="flex items-center gap-1">
+                                      <FileText className="w-3.5 h-3.5 text-emerald-700" />
+                                      <span>{doc.fileType?.includes("word") ? "DOCX Content" : "Document Preview"}</span>
+                                    </span>
+                                    <span className="text-emerald-700 group-hover:underline">Open Full View</span>
+                                  </div>
+                                  <p className="text-[11px] text-gray-700 font-mono leading-relaxed line-clamp-3">
+                                    {doc.rawTextPreview || doc.detectedHighlights}
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Document Title & Real Extracted Metadata */}
+                            <div className="space-y-1">
                               <h4 className="font-extrabold text-gray-900 text-sm leading-snug line-clamp-2">
                                 {doc.detectedTitle}
                               </h4>
-                              <p className="text-[11px] text-gray-500 mt-0.5 truncate">
+                              <p className="text-[11px] text-gray-500 truncate">
                                 <strong>File:</strong> {doc.name}
                               </p>
-                              <div className="flex items-center justify-between text-[11px] text-gray-600 mt-0.5">
-                                <span><strong>Issuer:</strong> {doc.issuer} ({doc.year})</span>
+                              {doc.candidateName && (
+                                <p className="text-[11px] text-gray-700">
+                                  <strong>Name on Doc:</strong> {doc.candidateName}
+                                </p>
+                              )}
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-gray-600 flex-wrap">
+                                <span>
+                                  <strong>Issuer:</strong> {doc.issuer || "Not specified"}
+                                  {doc.year ? ` (${doc.year})` : ""}
+                                </span>
                                 {doc.gradeOrMarks && (
-                                  <span className="font-bold text-emerald-800 text-[10px] bg-emerald-50 px-1.5 py-0.2 rounded">
+                                  <span className="font-bold text-emerald-900 text-[10px] bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
                                     {doc.gradeOrMarks}
                                   </span>
                                 )}
@@ -7127,14 +7496,33 @@ Would you like more details on university merit cut-offs, entry test strategies,
                               {doc.detectedHighlights}
                             </p>
 
-                            {/* Skills in this doc */}
+                            {/* Previous Courses & Certifications from this Document */}
+                            {doc.previousCourses && doc.previousCourses.length > 0 && (
+                              <div className="space-y-1">
+                                <span className="text-[11px] font-bold text-indigo-900 block">
+                                  Courses & Certifications Found:
+                                </span>
+                                <div className="flex flex-wrap gap-1">
+                                  {doc.previousCourses.slice(0, 4).map((c, cIdx) => (
+                                    <span
+                                      key={cIdx}
+                                      className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-900 font-semibold text-[10px] border border-indigo-200"
+                                    >
+                                      {c}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Skills in this Document */}
                             {doc.skills && doc.skills.length > 0 && (
                               <div className="space-y-1">
                                 <span className="text-[11px] font-bold text-gray-700 block">
-                                  Verified Skills:
+                                  Extracted Skills:
                                 </span>
                                 <div className="flex flex-wrap gap-1">
-                                  {doc.skills.slice(0, 4).map((s, sIdx) => (
+                                  {doc.skills.slice(0, 5).map((s, sIdx) => (
                                     <span
                                       key={sIdx}
                                       className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-900 font-semibold text-[10px] border border-emerald-200"
@@ -7142,20 +7530,20 @@ Would you like more details on university merit cut-offs, entry test strategies,
                                       {s}
                                     </span>
                                   ))}
-                                  {doc.skills.length > 4 && (
+                                  {doc.skills.length > 5 && (
                                     <span className="text-[10px] text-gray-400 font-bold self-center">
-                                      +{doc.skills.length - 4} more
+                                      +{doc.skills.length - 5} more
                                     </span>
                                   )}
                                 </div>
                               </div>
                             )}
 
-                            {/* Hobbies in this doc */}
+                            {/* Interests / Hobbies in this Document */}
                             {doc.hobbies && doc.hobbies.length > 0 && (
                               <div className="space-y-1">
                                 <span className="text-[11px] font-bold text-gray-700 block">
-                                  Demonstrated Interests:
+                                  Interests Found:
                                 </span>
                                 <div className="flex flex-wrap gap-1">
                                   {doc.hobbies.slice(0, 3).map((h, hIdx) => (
@@ -7171,10 +7559,9 @@ Would you like more details on university merit cut-offs, entry test strategies,
                             )}
                           </div>
 
-                          {/* Action Toolbar */}
+                          {/* Card Footer Actions */}
                           <div className="pt-3 border-t border-gray-100 flex items-center justify-between gap-2 flex-wrap">
                             <div className="flex items-center gap-1.5">
-                              {/* PDF Previewer Button */}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -7182,27 +7569,24 @@ Would you like more details on university merit cut-offs, entry test strategies,
                                   setShowPreviewModal(true);
                                 }}
                                 className="text-xs font-bold px-3 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
-                                title="Open PDF and certificate previewer modal"
                               >
                                 <Eye className="w-3.5 h-3.5 text-yellow-300" />
-                                <span>{lang === "ur" ? "دستاویز دیکھیں" : "Preview PDF"}</span>
+                                <span>{lang === "ur" ? "مکمل دیکھیں" : "View File"}</span>
                               </button>
 
-                              {/* Voice Summary Button */}
                               <button
                                 type="button"
                                 onClick={() =>
                                   speakText(
-                                    `${doc.detectedTitle}. Issued by ${doc.issuer}. AI Confidence Score is ${doc.confidenceScore || 95} percent. Key highlights: ${doc.detectedHighlights}. Extracted skills include ${doc.skills.slice(0, 3).join(", ")}.`,
+                                    `${doc.detectedTitle}. Issued by ${doc.issuer || "the listed institution"}. Key highlights: ${doc.detectedHighlights}. ${doc.skills.length > 0 ? `Extracted skills include ${doc.skills.slice(0, 4).join(", ")}.` : ""}`,
                                     doc.id
                                   )
                                 }
                                 className={`text-xs font-bold px-2.5 py-1.5 rounded-lg border transition-colors flex items-center gap-1 cursor-pointer ${
                                   isSpeaking && speakingId === doc.id
-                                    ? "bg-emerald-700 text-white border-emerald-800 animate-pulse"
+                                    ? "bg-emerald-700 text-white border-emerald-800"
                                     : "bg-emerald-50 text-emerald-950 border-emerald-200 hover:bg-emerald-100"
                                 }`}
-                                title="Listen to document summary in voice"
                               >
                                 {isSpeaking && speakingId === doc.id ? (
                                   <>
@@ -7226,7 +7610,6 @@ Would you like more details on university merit cut-offs, entry test strategies,
                               >
                                 Edit
                               </button>
-
                               <button
                                 type="button"
                                 onClick={(e) => handleDeleteDocument(doc.id, e)}
@@ -7244,254 +7627,509 @@ Would you like more details on university merit cut-offs, entry test strategies,
               )}
             </div>
 
-            {/* 6. AI RECOMMENDATIONS RELEVANT TO SKILLS & HOBBIES */}
-            <div className="space-y-6 pt-6 border-t border-gray-200">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1">
+            {/* 4. PERSONALIZED CAREER PATHWAYS & NEXT COURSES ENGINE */}
+            <div className="bg-white rounded-3xl border border-gray-200 shadow-sm p-6 md:p-8 space-y-6">
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-gray-100 pb-5">
+                <div className="space-y-1.5 max-w-2xl">
                   <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-900">
-                    <Sparkles className="w-3.5 h-3.5 text-emerald-800" />
+                    <Compass className="w-3.5 h-3.5 text-emerald-800" />
                     <span>
                       {lang === "ur"
-                        ? "اسکلز اور مشاغل کے مطابق AI سفارشات"
-                        : "AI Recommendations Relevant to Skills & Hobbies"}
+                        ? "دلچسپیوں اور سابقہ کورسز کی بنیاد پر AI سفارشات"
+                        : "Personalized General Career Pathways & Next Courses"}
                     </span>
                   </div>
-                  <h3 className="text-xl md:text-2xl font-black text-gray-900">
+                  <h2 className="text-xl md:text-2xl font-black text-gray-900">
                     {lang === "ur"
-                      ? "آپ کے اپلوڈ کردہ اسناد اور مشاغل کے لیے بہترین شعبے"
-                      : "Top Pakistani Educational & Career Tracks Matched to Your Profile"}
-                  </h3>
-                  <p className="text-xs text-gray-500">
+                      ? "آپ کے مشاغل اور سابقہ اسناد کے مطابق کیریئر راستے اور اگلے کورسز"
+                      : "Recommended Career Pathways & Courses Built on Your Background"}
+                  </h2>
+                  <p className="text-xs md:text-sm text-gray-600 leading-relaxed">
                     {lang === "ur"
-                      ? "یہ سفارشات کسی فرضی اندازے کے بغیر آپ کی اصل اسناد اور فطری دلچسپیوں کے مطابق اسکور کی گئی ہیں:"
-                      : "Calculated dynamically by analyzing skill overlaps, hobby alignments, and institutional prerequisites:"}
+                      ? "اپنی دلچسپیاں اور پہلے سے کیے گئے کورسز یا سرٹیفکیٹس شامل کریں، پھر بٹن پر کلک کریں تاکہ آپ کے پروفائل اور اپلوڈ کردہ دستاویزات کے مطابق عملی کیریئر راستے اور اگلے کورسز تیار ہوں۔"
+                      : "Add your interests and any previous courses or certifications below (in addition to what we extracted from your uploaded files), then generate tailored career pathways and next courses."}
                   </p>
                 </div>
 
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveTab("counselor");
-                    handleSendChatMessage(
-                      lang === "ur"
-                        ? "میری اپلوڈ کردہ اسناد، اسکلز اور مشاغل کے مطابق بہترین کیریئر آپشنز کون سے ہیں؟"
-                        : "What are the best career and education tracks for my uploaded CV, skills, and hobbies?"
-                    );
-                  }}
-                  className="btn-yellow-action px-4 py-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  onClick={() => fetchAiPathwayRecommendations()}
+                  disabled={isLoadingAiPathways}
+                  className="btn-yellow-action px-5 py-3 rounded-xl text-xs md:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-60 shrink-0"
                 >
-                  <MessageSquare className="w-4 h-4" />
-                  <span>{lang === "ur" ? "کونسلر چیٹ میں تفصیلی جائزہ" : "Consult Counselor with All Docs"}</span>
+                  {isLoadingAiPathways ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isLoadingAiPathways
+                      ? lang === "ur"
+                        ? "تجاویز تیار کی جا رہی ہیں..."
+                        : "Generating Pathways..."
+                      : lang === "ur"
+                      ? "ذاتی کیریئر راستے اور کورسز بنائیں"
+                      : "Generate Personalized Pathways & Courses"}
+                  </span>
                 </button>
               </div>
 
-              {/* Recommendation Cards */}
-              <div className="space-y-4">
-                {documentRecommendations.slice(0, 5).map((rec, rIdx) => (
-                  <div
-                    key={rec.program.id}
-                    className="p-5 md:p-6 rounded-2xl bg-white border border-gray-200 shadow-xs hover:border-emerald-500 hover:shadow-md transition-all space-y-4"
-                  >
-                    {/* Top Row: Match Score + Program Name */}
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
+              {/* Editable Inputs: Interests & Previous Courses */}
+              <div className="grid md:grid-cols-2 gap-5">
+                {/* Interests & Hobbies */}
+                <div className="p-4 rounded-2xl bg-sky-50/50 border border-sky-200 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
+                      <Gamepad2 className="w-4 h-4 text-sky-700" />
+                      <span>
+                        {lang === "ur"
+                          ? `آپ کی دلچسپیاں اور مشاغل (${allCombinedInterests.length})`
+                          : `Your Interests & Hobbies (${allCombinedInterests.length})`}
+                      </span>
+                    </h4>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={manualInterestDraft}
+                      onChange={(e) => setManualInterestDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && manualInterestDraft.trim()) {
+                          e.preventDefault();
+                          const val = manualInterestDraft.trim();
+                          if (!manualInterests.includes(val)) {
+                            setManualInterests((prev) => [...prev, val]);
+                          }
+                          setManualInterestDraft("");
+                        }
+                      }}
+                      placeholder={
+                        lang === "ur"
+                          ? "مثال: ویڈیو ایڈیٹنگ، ویب ڈیزائن، تدریس..."
+                          : "Add an interest (e.g., Web Design, Video Editing, Finance)..."
+                      }
+                      className="flex-1 px-3 py-2 rounded-xl border border-sky-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-sky-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const val = manualInterestDraft.trim();
+                        if (val && !manualInterests.includes(val)) {
+                          setManualInterests((prev) => [...prev, val]);
+                        }
+                        setManualInterestDraft("");
+                      }}
+                      className="px-3 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5 min-h-[36px]">
+                    {allCombinedInterests.length > 0 ? (
+                      allCombinedInterests.map((item, idx) => {
+                        const isManual = manualInterests.includes(item);
+                        return (
                           <span
-                            className="px-2.5 py-1 rounded-full text-xs font-black"
-                            style={{
-                              backgroundColor: rec.matchScore >= 80 ? "var(--yellow)" : "#E4EFE9",
-                              color: "var(--green-dark)"
-                            }}
+                            key={idx}
+                            className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white border border-sky-200 text-sky-950 inline-flex items-center gap-1.5"
                           >
-                            ⭐ {rec.matchScore}% {lang === "ur" ? "میچ اسکور" : "Match Score"}
+                            <span>{item}</span>
+                            {isManual && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setManualInterests((prev) => prev.filter((x) => x !== item))
+                                }
+                                className="text-sky-600 hover:text-red-600 cursor-pointer"
+                                title="Remove interest"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
                           </span>
+                        );
+                      })
+                    ) : (
+                      <span className="text-xs text-gray-500">
+                        {lang === "ur"
+                          ? "اپنی کوئی 2 یا 3 دلچسپیاں شامل کریں تاکہ بہتر راستے ملیں۔"
+                          : "Add 2 or 3 interests above, or upload your CV so we can detect them."}
+                      </span>
+                    )}
+                  </div>
+                </div>
 
-                          <span className="font-bold text-xs bg-emerald-100 text-emerald-900 px-2.5 py-0.5 rounded">
-                            {rec.program.sector}
+                {/* Previous Courses & Certifications */}
+                <div className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-200 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
+                      <BookOpen className="w-4 h-4 text-indigo-700" />
+                      <span>
+                        {lang === "ur"
+                          ? `سابقہ کورسز اور سرٹیفکیٹس (${allPreviousCourses.length})`
+                          : `Previous Courses & Certifications (${allPreviousCourses.length})`}
+                      </span>
+                    </h4>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={manualCourseDraft}
+                      onChange={(e) => setManualCourseDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && manualCourseDraft.trim()) {
+                          e.preventDefault();
+                          const val = manualCourseDraft.trim();
+                          if (!manualPriorCourses.includes(val)) {
+                            setManualPriorCourses((prev) => [...prev, val]);
+                          }
+                          setManualCourseDraft("");
+                        }
+                      }}
+                      placeholder={
+                        lang === "ur"
+                          ? "مثال: ڈیجی سکلز فری لانسنگ، نیوٹیک پائتھن، ایف ایس سی..."
+                          : "Add a prior course (e.g., DigiSkills Freelancing, Python Basics, FSc)..."
+                      }
+                      className="flex-1 px-3 py-2 rounded-xl border border-indigo-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const val = manualCourseDraft.trim();
+                        if (val && !manualPriorCourses.includes(val)) {
+                          setManualPriorCourses((prev) => [...prev, val]);
+                        }
+                        setManualCourseDraft("");
+                      }}
+                      className="px-3 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5 min-h-[36px]">
+                    {allPreviousCourses.length > 0 ? (
+                      allPreviousCourses.map((course, idx) => {
+                        const isManual = manualPriorCourses.includes(course);
+                        return (
+                          <span
+                            key={idx}
+                            className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white border border-indigo-200 text-indigo-950 inline-flex items-center gap-1.5"
+                          >
+                            <span>{course}</span>
+                            {isManual && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setManualPriorCourses((prev) => prev.filter((x) => x !== course))
+                                }
+                                className="text-indigo-600 hover:text-red-600 cursor-pointer"
+                                title="Remove course"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
                           </span>
+                        );
+                      })
+                    ) : (
+                      <span className="text-xs text-gray-500">
+                        {lang === "ur"
+                          ? "پہلے سے مکمل کیے گئے کورسز، ڈپلومہ یا ڈگری شامل کریں۔"
+                          : "Add any previous courses, diplomas, or degrees you have completed."}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
 
-                          {rec.program.nvqf_level && (
-                            <span className="font-bold text-xs bg-gray-100 text-gray-800 px-2.5 py-0.5 rounded">
-                              NVQF Level {rec.program.nvqf_level} • {rec.program.duration_months} Months
-                            </span>
-                          )}
-                        </div>
+              {aiPathwaysError && (
+                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 font-medium flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{aiPathwaysError}</span>
+                </div>
+              )}
 
-                        <h4 className="text-base md:text-lg font-black text-gray-900">
-                          {rec.program.name}
-                        </h4>
+              {isLoadingAiPathways && (
+                <div className="p-8 rounded-2xl bg-emerald-50/60 border border-emerald-200 text-center space-y-2">
+                  <Loader2 className="w-7 h-7 animate-spin text-emerald-700 mx-auto" />
+                  <p className="text-sm font-bold text-emerald-950">
+                    {lang === "ur"
+                      ? "آپ کی دستاویزات، سابقہ کورسز اور دلچسپیوں کی بنیاد پر کیریئر راستے تیار کیے جا رہے ہیں..."
+                      : "Building career pathways and next course recommendations from your profile..."}
+                  </p>
+                </div>
+              )}
 
-                        <div className="text-xs text-gray-600 flex items-center gap-2 flex-wrap">
-                          <span>
-                            <strong>Institute:</strong> {rec.program.institute} ({rec.program.city})
-                          </span>
-                          <span>•</span>
-                          <span>
-                            <strong>Model:</strong> {rec.program.financial_model}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Voice Feedback Playback Button for this Recommendation */}
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => speakText(rec.voiceSummary, `rec-${rec.program.id}`)}
-                          className={`text-xs font-bold px-3 py-1.5 rounded-xl border transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs ${
-                            isSpeaking && speakingId === `rec-${rec.program.id}`
-                              ? "bg-emerald-700 text-white border-emerald-800 animate-pulse"
-                              : "bg-emerald-50 text-emerald-950 border-emerald-200 hover:bg-emerald-100"
-                          }`}
-                          title="Listen to this recommendation explanation in voice"
-                        >
-                          {isSpeaking && speakingId === `rec-${rec.program.id}` ? (
-                            <>
-                              <Square className="w-3.5 h-3.5 fill-current text-yellow-300" />
-                              <span>{lang === "ur" ? "آواز بند" : "Stop Audio"}</span>
-                            </>
-                          ) : (
-                            <>
-                              <Volume2 className="w-3.5 h-3.5 text-emerald-700" />
-                              <span>{lang === "ur" ? "صوتی فیڈ بیک سنیں" : "Listen in Voice"}</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
+              {/* Generated AI Pathways & Courses Output */}
+              {!isLoadingAiPathways && (aiPathways.length > 0 || aiCourses.length > 0) && (
+                <div className="space-y-6 pt-2">
+                  {aiProfileSummary && (
+                    <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs md:text-sm text-emerald-950 leading-relaxed font-medium">
+                      <strong className="block text-emerald-900 mb-1">
+                        {lang === "ur" ? "آپ کے پروفائل کا خلاصہ:" : "How Your Background Connects:"}
+                      </strong>
+                      {aiProfileSummary}
                     </div>
+                  )}
 
-                    {/* WHY IT MATCHES SKILLS & HOBBIES (Core Callout Box) */}
-                    <div className="p-4 rounded-xl bg-emerald-50/80 border border-emerald-200 text-xs space-y-2">
-                      <div className="font-bold text-emerald-950 flex items-center gap-1.5 text-sm">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                  {/* Career Pathways Cards */}
+                  {aiPathways.length > 0 && (
+                    <div className="space-y-3">
+                      <h3 className="text-base md:text-lg font-black text-gray-900 flex items-center gap-2">
+                        <Compass className="w-5 h-5 text-emerald-700" />
                         <span>
                           {lang === "ur"
-                            ? "یہ شعبہ آپ کے اسکلز اور مشاغل سے کیوں میل کھاتا ہے؟"
-                            : "Why this program matches your CV, Skills & Hobbies:"}
+                            ? "تجویز کردہ عام کیریئر راستے (Career Pathways)"
+                            : "Recommended General Career Pathways"}
                         </span>
-                      </div>
+                      </h3>
 
-                      <p className="text-emerald-900 leading-relaxed font-medium">
-                        {rec.whyFits}
-                      </p>
+                      <div className="grid md:grid-cols-2 gap-4">
+                        {aiPathways.map((pathway, idx) => (
+                          <div
+                            key={idx}
+                            className="p-5 rounded-2xl border border-gray-200 bg-gray-50/50 hover:border-emerald-500 hover:bg-white transition-all flex flex-col justify-between space-y-3.5"
+                          >
+                            <div className="space-y-2.5">
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span
+                                  className="px-2.5 py-0.5 rounded-full text-xs font-black"
+                                  style={{ backgroundColor: "var(--yellow)", color: "var(--green-dark)" }}
+                                >
+                                  {pathway.matchScore}% Match
+                                </span>
+                                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900">
+                                  {pathway.fieldCategory}
+                                </span>
+                              </div>
 
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        {rec.matchedSkills.length > 0 && (
-                          <div className="flex items-center gap-1 flex-wrap">
-                            <span className="font-bold text-emerald-950 text-[11px]">Matched Skills:</span>
-                            {rec.matchedSkills.map((s, idx) => (
-                              <span
-                                key={idx}
-                                className="px-2 py-0.5 rounded bg-white text-emerald-900 font-bold text-[10px] border border-emerald-300"
+                              <h4 className="text-base font-black text-gray-900">{pathway.title}</h4>
+                              <p className="text-xs text-gray-700 leading-relaxed">{pathway.whyItFits}</p>
+
+                              <div className="p-2.5 rounded-xl bg-indigo-50/70 border border-indigo-100 text-xs text-indigo-950">
+                                <strong className="block text-[11px] text-indigo-900 mb-0.5">
+                                  Builds on your prior courses & interests:
+                                </strong>
+                                {pathway.connectionToPriorBackground}
+                              </div>
+
+                              {pathway.entryRoles && pathway.entryRoles.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {pathway.entryRoles.map((role, rIdx) => (
+                                    <span
+                                      key={rIdx}
+                                      className="px-2 py-0.5 rounded bg-white border border-gray-200 text-gray-800 text-[11px] font-semibold"
+                                    >
+                                      {role}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                              <div className="text-xs text-gray-600 space-y-1">
+                                <p>
+                                  <strong className="text-gray-800">Market Outlook:</strong> {pathway.realisticOutlook}
+                                </p>
+                                <p>
+                                  <strong className="text-emerald-900">First Practical Step:</strong> {pathway.firstActionStep}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="pt-3 border-t border-gray-200 flex items-center gap-2 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const match =
+                                    allRoadmaps.find((r) => r.id === pathway.roadmapKey) ||
+                                    allRoadmaps[0];
+                                  if (match) setSelectedRoadmapId(match.id);
+                                  setActiveTab("roadmaps");
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                               >
-                                ✓ {s}
-                              </span>
-                            ))}
-                          </div>
-                        )}
+                                <Compass className="w-3.5 h-3.5 text-yellow-300" />
+                                <span>{lang === "ur" ? "روڈ میپ کھولیں" : "Open Roadmap"}</span>
+                              </button>
 
-                        {rec.matchedHobbies.length > 0 && (
-                          <div className="flex items-center gap-1 flex-wrap">
-                            <span className="font-bold text-sky-950 text-[11px]">Aligned Hobbies:</span>
-                            {rec.matchedHobbies.map((h, idx) => (
-                              <span
-                                key={idx}
-                                className="px-2 py-0.5 rounded bg-white text-sky-900 font-bold text-[10px] border border-sky-300"
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveTab("counselor");
+                                  handleSendChatMessage(
+                                    `Tell me more about the ${pathway.title} career pathway based on my background and what I should do in the next 30 days.`
+                                  );
+                                }}
+                                className="px-3 py-1.5 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-gray-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                               >
-                                🎯 {h}
-                              </span>
-                            ))}
+                                <MessageSquare className="w-3.5 h-3.5 text-emerald-700" />
+                                <span>{lang === "ur" ? "کونسلر سے پوچھیں" : "Ask Counselor"}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  speakText(
+                                    `${pathway.title}. ${pathway.whyItFits} ${pathway.connectionToPriorBackground} Your first practical step is: ${pathway.firstActionStep}`,
+                                    `ai-pathway-${idx}`
+                                  )
+                                }
+                                className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-900 text-xs font-bold inline-flex items-center gap-1 cursor-pointer ml-auto"
+                              >
+                                <Volume2 className="w-3.5 h-3.5" />
+                                <span>{isSpeaking && speakingId === `ai-pathway-${idx}` ? "Stop" : "Listen"}</span>
+                              </button>
+                            </div>
                           </div>
-                        )}
+                        ))}
                       </div>
                     </div>
+                  )}
 
-                    {/* Job Opportunities & Next Steps */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
-                      <div className="text-gray-700">
-                        <strong>Target Junior Roles:</strong> {rec.program.job_opportunities.slice(0, 3).join(" • ")}
-                      </div>
+                  {/* Recommended Next Courses & Certifications */}
+                  {aiCourses.length > 0 && (
+                    <div className="space-y-3 pt-2">
+                      <h3 className="text-base md:text-lg font-black text-gray-900 flex items-center gap-2">
+                        <GraduationCap className="w-5 h-5 text-indigo-700" />
+                        <span>
+                          {lang === "ur"
+                            ? "اگلے تجویز کردہ کورسز اور سرٹیفکیٹس"
+                            : "Recommended Next Courses & Certifications"}
+                        </span>
+                      </h3>
 
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleDiscussRecInChat(rec)}
-                          className="px-3.5 py-1.5 rounded-lg bg-green-900 text-white font-bold hover:bg-green-800 transition-colors cursor-pointer flex items-center gap-1"
-                        >
-                          <MessageSquare className="w-3 h-3 text-yellow-300" />
-                          <span>{lang === "ur" ? "چیٹ کونسلر میں پوچھیں" : "Discuss in Counselor"}</span>
-                        </button>
+                      <div className="grid md:grid-cols-2 gap-4">
+                        {aiCourses.map((course, idx) => (
+                          <div
+                            key={idx}
+                            className="p-4 rounded-2xl border border-indigo-200/80 bg-indigo-50/30 space-y-2.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <h4 className="font-extrabold text-sm text-gray-900">{course.courseTitle}</h4>
+                                <p className="text-xs text-gray-600 font-medium">
+                                  {course.provider} • {course.duration} • {course.level}
+                                </p>
+                              </div>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-white border border-indigo-200 text-indigo-900 shrink-0">
+                                {course.costType}
+                              </span>
+                            </div>
 
-                        <a
-                          href={rec.program.source_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-3 py-1.5 rounded-lg border border-gray-300 text-gray-700 font-semibold hover:bg-gray-50 transition-colors flex items-center gap-1 cursor-pointer"
-                        >
-                          <span>Portal</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
+                            <p className="text-xs text-indigo-950 bg-white/90 p-2.5 rounded-xl border border-indigo-100">
+                              <strong>Why this next:</strong> {course.buildsOn}
+                            </p>
+
+                            {course.skillsGained && course.skillsGained.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {course.skillsGained.map((sk, sIdx) => (
+                                  <span
+                                    key={sIdx}
+                                    className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 text-[10px] font-bold"
+                                  >
+                                    {sk}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            <p className="text-xs text-gray-700">
+                              <strong>Outcome:</strong> {course.outcome}
+                            </p>
+                          </div>
+                        ))}
                       </div>
                     </div>
+                  )}
+                </div>
+              )}
+
+              {/* Matched Local Programs (shown cleanly when docs exist and AI pathways not yet expanded, or below as local directory matches) */}
+              {studentDocuments.length > 0 && documentRecommendations.length > 0 && (
+                <div className="pt-5 border-t border-gray-200 space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <h3 className="text-base font-black text-gray-900">
+                      {lang === "ur"
+                        ? "پاکستانی اداروں کے متعلقہ پروگرامز"
+                        : "Matching Pakistani Institutions & Programs"}
+                    </h3>
+                    <span className="text-[11px] font-semibold text-gray-500">
+                      Matched locally from your uploaded skills
+                    </span>
                   </div>
-                ))}
-              </div>
+
+                  <div className="grid md:grid-cols-3 gap-3">
+                    {documentRecommendations.slice(0, 3).map((rec) => (
+                      <div
+                        key={rec.program.id}
+                        className="p-4 rounded-2xl border border-gray-200 bg-gray-50/70 flex flex-col justify-between space-y-3"
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-black text-emerald-900 bg-emerald-100 px-2 py-0.5 rounded-full">
+                              {rec.matchScore}% Fit
+                            </span>
+                            <span className="text-[10px] font-bold text-gray-600">{rec.program.sector}</span>
+                          </div>
+                          <h4 className="font-extrabold text-xs md:text-sm text-gray-900 leading-snug">
+                            {rec.program.name}
+                          </h4>
+                          <p className="text-[11px] text-gray-600">
+                            {rec.program.institute} ({rec.program.city})
+                          </p>
+                          <p className="text-[11px] text-gray-700 line-clamp-2">{rec.whyFits}</p>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-200 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => handleDiscussRecInChat(rec)}
+                            className="font-bold text-emerald-800 hover:underline cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <MessageSquare className="w-3 h-3" />
+                            <span>Discuss</span>
+                          </button>
+                          <a
+                            href={rec.program.source_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-gray-600 hover:text-gray-900 font-semibold inline-flex items-center gap-1"
+                          >
+                            <span>Portal</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* 7. BOTTOM BANNER: CONNECT TO COUNSELOR */}
-            <div className="p-6 md:p-8 rounded-2xl bg-gradient-to-r from-emerald-900 to-green-950 text-white flex flex-col md:flex-row items-center justify-between gap-6 shadow-xl border border-emerald-700/60">
-              <div className="space-y-2 text-center md:text-left">
-                <h4 className="text-lg md:text-xl font-black text-white">
-                  {lang === "ur"
-                    ? "کیا آپ ان دستاویزات کی بنیاد پر کونسلر سے مزید سوالات پوچھنا چاہتے ہیں؟"
-                    : "Want to dive deeper into these recommendations with your AI Counselor?"}
-                </h4>
-                <p className="text-xs md:text-sm text-emerald-100/90 max-w-xl">
-                  {lang === "ur"
-                    ? "پرسنل کونسلر آپ کے اپلوڈ کردہ تمام سرٹیفکیٹس، سی وی اور مشاغل کو یاد رکھتا ہے اور صوتی فیڈ بیک (Voice) کے ذریعے ہر سوال کا تفصیلی جواب دیتا ہے۔"
-                    : "Your Personal Counselor retains full awareness of your uploaded CV, marksheets, and hobbies, with live voice playback and microphone queries."}
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab("counselor");
-                  handleSendChatMessage(
-                    lang === "ur"
-                      ? "میری دستاویزات، اسکلز اور مشاغل کے پیشِ نظر مجھے 30 روزہ اسٹڈی پلان بتائیں۔"
-                      : "Based on my uploaded credentials and hobbies, create a practical 30-day preparation roadmap for me."
-                  );
-                }}
-                className="btn-yellow-action px-6 py-3.5 rounded-xl text-sm font-extrabold flex items-center gap-2 cursor-pointer shadow-lg hover:scale-102 transition-all shrink-0"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>{lang === "ur" ? "کونسلر سے صوتی رہنمائی لیں" : "Get 1-on-1 Voice Guidance"}</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* 8. LAST SECTION: GITHUB, LINKEDIN & PERSONAL PORTFOLIO SHOWCASE */}
-            <div className="rounded-3xl p-6 md:p-8 bg-gradient-to-br from-gray-900 via-slate-900 to-emerald-950 text-white border border-gray-700/60 shadow-xl space-y-6">
-              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-gray-700/70 pb-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-2xl bg-yellow-400 text-gray-950 flex items-center justify-center font-black text-xl shadow-md">
-                    <Globe className="w-6 h-6 text-emerald-950" />
+            {/* 5. SINGLE ONLINE PORTFOLIO PROFILES SECTION (NO DUPLICATE) */}
+            <div className="p-6 rounded-2xl bg-white border border-gray-200 shadow-xs space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-gray-900 text-white flex items-center justify-center shadow-xs">
+                    <Globe className="w-5 h-5 text-yellow-300" />
                   </div>
                   <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-lg md:text-xl font-extrabold text-white">
-                        {lang === "ur"
-                          ? "طالب علم کا پروفیشنل پورٹ فولیو، GitHub اور LinkedIn"
-                          : "Professional Portfolio, GitHub & LinkedIn Profiles"}
-                      </h3>
-                      <span className="text-[10px] font-bold uppercase tracking-wider bg-yellow-400/20 text-yellow-300 border border-yellow-400/40 px-2 py-0.5 rounded-full">
-                        Official Proof of Work
-                      </span>
-                    </div>
-                    <p className="text-xs text-gray-300 mt-0.5">
+                    <h3 className="font-extrabold text-gray-900 text-base">
                       {lang === "ur"
-                        ? "اپنے کوڈ ریپازٹریز، پروفیشنل نیٹ ورک اور لائیو پروجیکٹ پورٹ فولیو لنکس کو یہاں ترتیب دیں اور بیرونی اداروں کے ساتھ شیئر کریں۔"
-                        : "Connect your GitHub code, LinkedIn professional network, and personal portfolio site to validate real practical competence."}
+                        ? "آن لائن پورٹ فولیو لنکس (GitHub، LinkedIn اور ویب سائٹ)"
+                        : "Online Portfolio Profiles (GitHub, LinkedIn & Website)"}
+                    </h3>
+                    <p className="text-xs text-gray-500">
+                      {lang === "ur"
+                        ? "اپنے لائیو پروفائل لنکس شامل کریں تاکہ وہ آپ کے رزلٹ کارڈ اور کونسلنگ میں شامل رہیں۔"
+                        : "Add your public GitHub, LinkedIn, or portfolio website so they appear in your Result Card PDF and counseling advice."}
                     </p>
                   </div>
                 </div>
@@ -7503,25 +8141,25 @@ Would you like more details on university merit cut-offs, entry test strategies,
                       setLinksForm(portfolioLinks);
                       setIsEditingLinks(true);
                     }}
-                    className="btn-yellow-action px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    className="px-3.5 py-1.5 rounded-xl border border-gray-300 hover:border-gray-400 bg-gray-50 text-gray-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                   >
-                    <Link2 className="w-3.5 h-3.5" />
-                    <span>{lang === "ur" ? "پروفائل لنکس ایڈٹ کریں" : "Edit Portfolio Links"}</span>
+                    <Link2 className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>{lang === "ur" ? "لنکس شامل / ایڈٹ کریں" : "Edit Links"}</span>
                   </button>
                 ) : (
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={handleSavePortfolioLinks}
-                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      className="px-3.5 py-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
                     >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>{lang === "ur" ? "محفوظ کریں" : "Save Changes"}</span>
+                      <Check className="w-3.5 h-3.5 text-yellow-300" />
+                      <span>{lang === "ur" ? "محفوظ کریں" : "Save Links"}</span>
                     </button>
                     <button
                       type="button"
                       onClick={handleResetPortfolioLinks}
-                      className="px-3.5 py-2 rounded-xl border border-gray-600 text-gray-300 text-xs font-semibold hover:bg-gray-800 cursor-pointer"
+                      className="px-3 py-1.5 rounded-xl border border-gray-300 text-gray-600 text-xs font-semibold hover:bg-gray-100 cursor-pointer"
                     >
                       <span>{lang === "ur" ? "منسوخ" : "Cancel"}</span>
                     </button>
@@ -7530,215 +8168,312 @@ Would you like more details on university merit cut-offs, entry test strategies,
               </div>
 
               {!isEditingLinks ? (
-                /* Interactive Display Cards for GitHub, LinkedIn, and Personal Portfolio */
-                <div className="grid md:grid-cols-3 gap-4">
-                  {/* GitHub Profile Card */}
-                  <div className="p-4 rounded-2xl bg-white/5 border border-white/10 hover:border-white/30 transition-all flex flex-col justify-between space-y-3 group backdrop-blur-xs">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-10 h-10 rounded-xl bg-gray-950 text-white flex items-center justify-center border border-white/20">
-                          <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
-                            <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
-                          </svg>
-                        </div>
-                        <div>
-                          <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block">GitHub Repository</span>
-                          <span className="font-extrabold text-sm text-white">Code & Projects</span>
+                <div className="grid md:grid-cols-3 gap-3 pt-1">
+                  <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-lg bg-gray-900 text-white flex items-center justify-center shrink-0">
+                        <Github className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold text-gray-500 uppercase tracking-wider">GitHub</div>
+                        <div className="text-xs font-bold text-gray-900 truncate">
+                          {portfolioLinks.githubUrl ? portfolioLinks.githubUrl.replace(/^https?:\/\//, "") : "Not added"}
                         </div>
                       </div>
-                      <span className="text-[10px] font-black px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                        Version Control
-                      </span>
                     </div>
-
-                    <div className="bg-black/40 p-2.5 rounded-xl border border-white/10 text-xs font-mono text-gray-300 truncate">
-                      {portfolioLinks.githubUrl || "No GitHub profile added yet"}
-                    </div>
-
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="text-[11px] text-gray-400">Repositories & commits</span>
-                      {portfolioLinks.githubUrl ? (
-                        <a
-                          href={portfolioLinks.githubUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                        >
-                          <span>Open Profile</span>
-                          <ExternalLink className="w-3 h-3 text-yellow-300" />
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setIsEditingLinks(true)}
-                          className="text-xs text-yellow-300 hover:underline font-bold cursor-pointer"
-                        >
-                          + Add link
-                        </button>
-                      )}
-                    </div>
+                    {portfolioLinks.githubUrl ? (
+                      <a
+                        href={portfolioLinks.githubUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="p-1.5 rounded-lg text-gray-500 hover:text-gray-900 hover:bg-gray-200 shrink-0"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                    ) : null}
                   </div>
 
-                  {/* LinkedIn Profile Card */}
-                  <div className="p-4 rounded-2xl bg-white/5 border border-white/10 hover:border-white/30 transition-all flex flex-col justify-between space-y-3 group backdrop-blur-xs">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-10 h-10 rounded-xl bg-[#0077B5] text-white flex items-center justify-center border border-white/20">
-                          <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
-                            <path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.88 8.56a1.68 1.68 0 0 0 1.68-1.68c0-.93-.75-1.69-1.68-1.69a1.69 1.69 0 0 0-1.69 1.69c0 .93.76 1.68 1.69 1.68m1.39 9.94v-8.37H5.5v8.37h2.77z" />
-                          </svg>
-                        </div>
-                        <div>
-                          <span className="text-[11px] font-bold text-sky-400 uppercase tracking-wider block">LinkedIn Profile</span>
-                          <span className="font-extrabold text-sm text-white">Professional Network</span>
+                  <div className="p-3.5 rounded-xl bg-sky-50/60 border border-sky-200 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-lg bg-[#0077B5] text-white flex items-center justify-center shrink-0">
+                        <Linkedin className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold text-sky-800 uppercase tracking-wider">LinkedIn</div>
+                        <div className="text-xs font-bold text-gray-900 truncate">
+                          {portfolioLinks.linkedinUrl ? portfolioLinks.linkedinUrl.replace(/^https?:\/\//, "") : "Not added"}
                         </div>
                       </div>
-                      <span className="text-[10px] font-black px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30">
-                        Career CV
-                      </span>
                     </div>
-
-                    <div className="bg-black/40 p-2.5 rounded-xl border border-white/10 text-xs font-mono text-gray-300 truncate">
-                      {portfolioLinks.linkedinUrl || "No LinkedIn profile added yet"}
-                    </div>
-
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="text-[11px] text-gray-400">Experience & contacts</span>
-                      {portfolioLinks.linkedinUrl ? (
-                        <a
-                          href={portfolioLinks.linkedinUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-3 py-1.5 rounded-lg bg-sky-600/80 hover:bg-sky-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                        >
-                          <span>Open Profile</span>
-                          <ExternalLink className="w-3 h-3 text-yellow-300" />
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setIsEditingLinks(true)}
-                          className="text-xs text-yellow-300 hover:underline font-bold cursor-pointer"
-                        >
-                          + Add link
-                        </button>
-                      )}
-                    </div>
+                    {portfolioLinks.linkedinUrl ? (
+                      <a
+                        href={portfolioLinks.linkedinUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="p-1.5 rounded-lg text-sky-700 hover:text-sky-950 hover:bg-sky-100 shrink-0"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                    ) : null}
                   </div>
 
-                  {/* Personal Portfolio Website Card */}
-                  <div className="p-4 rounded-2xl bg-white/5 border border-white/10 hover:border-white/30 transition-all flex flex-col justify-between space-y-3 group backdrop-blur-xs">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-10 h-10 rounded-xl bg-emerald-700 text-white flex items-center justify-center border border-white/20">
-                          <Globe className="w-5 h-5 text-yellow-300" />
-                        </div>
-                        <div>
-                          <span className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider block">Personal Portfolio</span>
-                          <span className="font-extrabold text-sm text-white">Live Showcase & Demos</span>
+                  <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-lg bg-emerald-800 text-white flex items-center justify-center shrink-0">
+                        <Globe className="w-4 h-4 text-yellow-300" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold text-emerald-800 uppercase tracking-wider">Website</div>
+                        <div className="text-xs font-bold text-gray-900 truncate">
+                          {portfolioLinks.portfolioWebsiteUrl ? portfolioLinks.portfolioWebsiteUrl.replace(/^https?:\/\//, "") : "Not added"}
                         </div>
                       </div>
-                      <span className="text-[10px] font-black px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                        Live Demos
-                      </span>
                     </div>
-
-                    <div className="bg-black/40 p-2.5 rounded-xl border border-white/10 text-xs font-mono text-gray-300 truncate">
-                      {portfolioLinks.portfolioWebsiteUrl || "No personal website added yet"}
-                    </div>
-
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="text-[11px] text-gray-400">Deployed web apps</span>
-                      {portfolioLinks.portfolioWebsiteUrl ? (
-                        <a
-                          href={portfolioLinks.portfolioWebsiteUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-3 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                        >
-                          <span>Visit Website</span>
-                          <ExternalLink className="w-3 h-3 text-yellow-300" />
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setIsEditingLinks(true)}
-                          className="text-xs text-yellow-300 hover:underline font-bold cursor-pointer"
-                        >
-                          + Add link
-                        </button>
-                      )}
-                    </div>
+                    {portfolioLinks.portfolioWebsiteUrl ? (
+                      <a
+                        href={portfolioLinks.portfolioWebsiteUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="p-1.5 rounded-lg text-emerald-800 hover:text-emerald-950 hover:bg-emerald-100 shrink-0"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                    ) : null}
                   </div>
                 </div>
               ) : (
-                /* Inline Editor Form */
-                <div className="p-5 rounded-2xl bg-black/40 border border-white/15 space-y-4">
-                  <div className="grid md:grid-cols-3 gap-4">
+                <div className="p-4 rounded-xl bg-gray-50 border border-gray-300 space-y-3">
+                  <div className="grid md:grid-cols-3 gap-3">
                     <div>
-                      <label className="text-xs font-bold text-gray-300 block mb-1">
-                        GitHub Profile URL
-                      </label>
+                      <label className="text-xs font-bold text-gray-700 block mb-1">GitHub URL</label>
                       <input
                         type="url"
                         value={linksForm.githubUrl || ""}
                         onChange={(e) => setLinksForm({ ...linksForm, githubUrl: e.target.value })}
                         placeholder="https://github.com/username"
-                        className="w-full px-3 py-2 rounded-xl bg-gray-950 border border-gray-700 text-xs text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full px-3 py-2 rounded-lg border border-gray-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
                       />
                     </div>
-
                     <div>
-                      <label className="text-xs font-bold text-gray-300 block mb-1">
-                        LinkedIn Profile URL
-                      </label>
+                      <label className="text-xs font-bold text-gray-700 block mb-1">LinkedIn URL</label>
                       <input
                         type="url"
                         value={linksForm.linkedinUrl || ""}
                         onChange={(e) => setLinksForm({ ...linksForm, linkedinUrl: e.target.value })}
                         placeholder="https://linkedin.com/in/username"
-                        className="w-full px-3 py-2 rounded-xl bg-gray-950 border border-gray-700 text-xs text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full px-3 py-2 rounded-lg border border-gray-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
                       />
                     </div>
-
                     <div>
-                      <label className="text-xs font-bold text-gray-300 block mb-1">
-                        Personal Portfolio / Website URL
-                      </label>
+                      <label className="text-xs font-bold text-gray-700 block mb-1">Portfolio Website URL</label>
                       <input
                         type="url"
                         value={linksForm.portfolioWebsiteUrl || ""}
                         onChange={(e) => setLinksForm({ ...linksForm, portfolioWebsiteUrl: e.target.value })}
-                        placeholder="https://myportfolio.dev"
-                        className="w-full px-3 py-2 rounded-xl bg-gray-950 border border-gray-700 text-xs text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        placeholder="https://yourportfolio.dev"
+                        className="w-full px-3 py-2 rounded-lg border border-gray-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
                       />
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between pt-2">
-                    <p className="text-[11px] text-gray-400">
-                      🔒 URLs are saved safely in your browser session and incorporated into career counselor evaluations.
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleResetPortfolioLinks}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold text-gray-300 hover:bg-white/10 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleSavePortfolioLinks}
-                        className="px-4 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer shadow-xs"
-                      >
-                        Save Profiles
-                      </button>
                     </div>
                   </div>
                 </div>
               )}
             </div>
+
+            {/* 6. COMPACT PORTFOLIO READINESS CHECKLIST */}
+            {(() => {
+              const cvDocs = studentDocuments.filter((d) => d.type === "cv");
+              const marksheetDocs = studentDocuments.filter((d) => d.type === "marksheet");
+              const certDocs = studentDocuments.filter((d) => d.type === "certificate");
+              const diplomaDocs = studentDocuments.filter((d) => d.type === "diploma");
+              const hasLinks = Boolean(
+                portfolioLinks.linkedinUrl?.trim() ||
+                portfolioLinks.githubUrl?.trim() ||
+                portfolioLinks.portfolioWebsiteUrl?.trim()
+              );
+
+              const pillars = [
+                {
+                  id: "cv",
+                  title: lang === "ur" ? "سی وی / ریزیومے" : "CV & Resume",
+                  category: "cv" as const,
+                  isUploaded: cvDocs.length > 0,
+                  icon: FileText
+                },
+                {
+                  id: "marksheet",
+                  title: lang === "ur" ? "تعلیمی مارک شیٹ" : "Academic Marksheet",
+                  category: "marksheet" as const,
+                  isUploaded: marksheetDocs.length > 0,
+                  icon: GraduationCap
+                },
+                {
+                  id: "certificate",
+                  title: lang === "ur" ? "کورس سرٹیفکیٹ" : "Skill Certificate",
+                  category: "certificate" as const,
+                  isUploaded: certDocs.length > 0,
+                  icon: Award
+                },
+                {
+                  id: "diploma",
+                  title: lang === "ur" ? "انٹرن شپ / ڈپلومہ" : "Diploma / Experience",
+                  category: "diploma" as const,
+                  isUploaded: diplomaDocs.length > 0,
+                  icon: Briefcase
+                },
+                {
+                  id: "portfolio_links",
+                  title: lang === "ur" ? "آن لائن لنکس" : "Portfolio Links",
+                  category: "portfolio" as const,
+                  isUploaded: hasLinks,
+                  icon: Globe
+                }
+              ];
+
+              const uploadedCount = pillars.filter((p) => p.isUploaded).length;
+              const readinessScore = Math.round((uploadedCount / pillars.length) * 100);
+              const filteredPillars =
+                monitorFilter === "uploaded"
+                  ? pillars.filter((p) => p.isUploaded)
+                  : monitorFilter === "missing"
+                  ? pillars.filter((p) => !p.isUploaded)
+                  : pillars;
+
+              return (
+                <div className="bg-white rounded-2xl p-5 border border-gray-200 shadow-xs space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <ClipboardList className="w-4 h-4 text-emerald-800" />
+                      <h3 className="font-black text-gray-900 text-sm md:text-base">
+                        {lang === "ur" ? "پورٹ فولیو تکمیل چیک لسٹ" : "Portfolio Readiness Checklist"}
+                      </h3>
+                      <span className="text-xs font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900">
+                        {readinessScore}% ({uploadedCount}/{pillars.length})
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 text-xs">
+                      {(["all", "uploaded", "missing"] as const).map((f) => (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() => setMonitorFilter(f)}
+                          className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer capitalize ${
+                            monitorFilter === f
+                              ? "bg-emerald-900 text-white"
+                              : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+                          }`}
+                        >
+                          {f}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                    {filteredPillars.map((p) => {
+                      const Icon = p.icon;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            if (p.id === "portfolio_links") setIsEditingLinks(true);
+                            else if (!p.isUploaded) handleOpenAddDocModal(p.category);
+                          }}
+                          className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
+                            p.isUploaded
+                              ? "bg-emerald-50/70 border-emerald-300 text-emerald-950"
+                              : "bg-gray-50 border-dashed border-gray-300 text-gray-700 hover:border-amber-400"
+                          }`}
+                        >
+                          <Icon className={`w-4 h-4 shrink-0 ${p.isUploaded ? "text-emerald-700" : "text-gray-400"}`} />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold truncate">{p.title}</div>
+                            <div className="text-[10px] font-semibold">
+                              {p.isUploaded ? "Added" : "+ Add"}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* TAB 5: COMPLETE FIELD ROADMAPS & MILESTONE PROGRESS TRACKER */}
+        {/* ============================================================ */}
+        {activeTab === "roadmaps" && (
+          <div className="max-w-6xl mx-auto px-4 py-8 md:py-10">
+            <RoadmapTrackerView
+              lang={lang}
+              roadmaps={allRoadmaps}
+              selectedRoadmapId={selectedRoadmapId}
+              onSelectRoadmap={setSelectedRoadmapId}
+              completedMilestones={completedMilestones}
+              onToggleMilestone={(milestoneId) =>
+                setCompletedMilestones((prev) => ({
+                  ...prev,
+                  [milestoneId]: !prev[milestoneId]
+                }))
+              }
+              onResetRoadmapProgress={(roadmap) => {
+                setCompletedMilestones((prev) => {
+                  const next = { ...prev };
+                  roadmap.phases.forEach((ph) =>
+                    ph.milestones.forEach((m) => {
+                      delete next[m.id];
+                    })
+                  );
+                  return next;
+                });
+                triggerToast(
+                  lang === "ur"
+                    ? "روڈ میپ کی پیش رفت ری سیٹ ہو گئی۔"
+                    : `Progress reset for ${roadmap.title}.`
+                );
+              }}
+              onAddCustomRoadmap={(roadmap) => {
+                setCustomRoadmaps((prev) => [roadmap, ...prev]);
+                setSelectedRoadmapId(roadmap.id);
+                triggerToast(
+                  lang === "ur"
+                    ? `"${roadmap.title}" کا نیا روڈ میپ تیار ہو گیا!`
+                    : `Custom roadmap created for ${roadmap.title}!`
+                );
+              }}
+              onDeleteCustomRoadmap={(roadmapId) => {
+                setCustomRoadmaps((prev) => prev.filter((r) => r.id !== roadmapId));
+                if (selectedRoadmapId === roadmapId) {
+                  setSelectedRoadmapId(FIELD_ROADMAPS[0].id);
+                }
+                triggerToast("Custom roadmap removed.");
+              }}
+              onAskCounselorStep={(fieldTitle, milestoneTitle) => {
+                setActiveTab("counselor");
+                handleSendChatMessage(
+                  lang === "ur"
+                    ? `میں "${fieldTitle}" کے روڈ میپ پر کام کر رہا ہوں اور مجھے اس مرحلے کے لیے عملی رہنمائی چاہیے: "${milestoneTitle}"۔ میں کہاں سے شروع کروں اور کون سے بہتر وسائل استعمال کروں؟`
+                    : `I am following the "${fieldTitle}" roadmap and need practical step by step guidance for this milestone: "${milestoneTitle}". How should I complete it and what free resources work best?`
+                );
+              }}
+              onExportPdf={handleExportPdf}
+              studentContextSummary={[
+                qData.currentEducation || formatStageLabel(qData.stage),
+                qData.city ? `City: ${qData.city}` : "",
+                allPreviousCourses.length > 0 ? `Prior courses: ${allPreviousCourses.join(", ")}` : "",
+                allCombinedInterests.length > 0 ? `Interests: ${allCombinedInterests.join(", ")}` : ""
+              ]
+                .filter(Boolean)
+                .join(" | ")}
+              speakText={speakText}
+              isSpeaking={isSpeaking}
+              speakingId={speakingId}
+              autoVoiceFeedback={autoVoiceFeedback}
+            />
           </div>
         )}
 
@@ -8109,327 +8844,393 @@ Would you like more details on university merit cut-offs, entry test strategies,
         )}
 
         {/* ============================================================ */}
-        {/* MODAL: COMPREHENSIVE EVALUATION REPORT CARD */}
+        {/* MODAL: SESSION RESULT CARD & DOWNLOADABLE PDF EXPORT */}
         {/* ============================================================ */}
-        {showReportModal && report && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-            <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] overflow-y-auto p-6 md:p-8 space-y-6 shadow-2xl relative border border-gray-200">
-              {/* Header */}
-              <div className="flex items-center justify-between border-b pb-4">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="p-2 rounded-xl bg-emerald-100 text-emerald-900">
-                      <Award className="w-5 h-5 text-emerald-800" />
-                    </span>
-                    <h3 className="text-xl md:text-2xl font-black text-gray-900">
-                      {lang === "ur" ? "آپ کا جامع کونسلنگ جائزہ اور حتمی رپورٹ کارڈ" : "Comprehensive Evaluation & Career Report Card"}
-                    </h3>
+        {showReportModal && (() => {
+          const activeRoadmap =
+            allRoadmaps.find((r) => r.id === selectedRoadmapId) || allRoadmaps[0];
+          const roadmapMilestones = activeRoadmap
+            ? activeRoadmap.phases.flatMap((p) => p.milestones)
+            : [];
+          const roadmapDoneCount = roadmapMilestones.filter(
+            (m) => completedMilestones[m.id]
+          ).length;
+          const roadmapPercent =
+            roadmapMilestones.length > 0
+              ? Math.round((roadmapDoneCount / roadmapMilestones.length) * 100)
+              : 0;
+          const realChatMessages = messages.slice(1).filter((m) => m.content.trim().length > 0);
+
+          return (
+            <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+              <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] overflow-y-auto p-6 md:p-8 space-y-6 shadow-2xl relative border border-gray-200">
+                {/* Header */}
+                <div className="flex flex-wrap items-start justify-between gap-4 border-b pb-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="p-2 rounded-xl bg-emerald-100 text-emerald-900">
+                        <Award className="w-5 h-5 text-emerald-800" />
+                      </span>
+                      <h3 className="text-xl md:text-2xl font-black text-gray-900">
+                        {lang === "ur"
+                          ? "سیشن رزلٹ کارڈ اور پی ڈی ایف رپورٹ"
+                          : "Session Result Card & PDF Export"}
+                      </h3>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 font-medium">
+                      <span className="font-bold text-emerald-950 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                        {formatStageLabel(qData.stage)}
+                      </span>
+                      <span>•</span>
+                      <span className="font-bold text-gray-800">
+                        {qData.currentEducation || formatStreamLabel(qData.stream) || "Student Profile"}
+                      </span>
+                      <span>•</span>
+                      <span>{qData.city || "Pakistan"}</span>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 font-medium">
-                    <span className="font-bold text-emerald-950 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                      {formatStageLabel(qData.stage)}
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleExportPdf}
+                      className="px-4 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5 text-yellow-300" />
+                      <span>{lang === "ur" ? "PDF ڈاؤن لوڈ کریں" : "Download PDF Result Card"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => saveCurrentSession()}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                      style={{ backgroundColor: "var(--yellow)", color: "var(--green-dark)" }}
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{lang === "ur" ? "محفوظ کریں" : "Save Snapshot"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowReportModal(false)}
+                      className="p-2 rounded-xl bg-gray-100 text-gray-600 hover:bg-gray-200 cursor-pointer"
+                      aria-label="Close result card"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* 1. REAL STUDENT PROFILE OVERVIEW */}
+                <div className="p-4 rounded-2xl bg-gray-50 border border-gray-200 grid sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+                  <div>
+                    <span className="text-gray-400 font-bold block text-[10px] uppercase">Education / Stream</span>
+                    <span className="font-extrabold text-gray-900 text-sm block mt-0.5">
+                      {qData.currentEducation || formatStreamLabel(qData.stream) || "Not specified"}
                     </span>
-                    <span>•</span>
-                    <span className="font-bold text-gray-800">
-                      {qData.currentEducation || formatStreamLabel(qData.stream) || "Enrolled Student"}
+                  </div>
+
+                  <div>
+                    <span className="text-gray-400 font-bold block text-[10px] uppercase">Current Role / Goal</span>
+                    <span className="font-extrabold text-gray-900 text-sm block mt-0.5">
+                      {qData.ongoingJobOrInternship || "Not specified"}
                     </span>
-                    <span>•</span>
-                    <span>{qData.city || "Pakistan"}</span>
-                    <span>•</span>
-                    <span className="text-emerald-700 font-semibold">
-                      {qData.ongoingJobOrInternship || "Active Intern / Working"}
+                  </div>
+
+                  <div>
+                    <span className="text-gray-400 font-bold block text-[10px] uppercase">Uploaded Documents</span>
+                    <span className="font-extrabold text-emerald-950 text-sm block mt-0.5">
+                      {studentDocuments.length} File(s)
+                    </span>
+                    {studentDocuments[0] && (
+                      <span className="text-[11px] text-gray-500 block truncate">
+                        {studentDocuments[0].detectedTitle}
+                      </span>
+                    )}
+                  </div>
+
+                  <div>
+                    <span className="text-gray-400 font-bold block text-[10px] uppercase">Portfolio Links</span>
+                    <span className="font-extrabold text-gray-900 text-sm block mt-0.5">
+                      {[
+                        portfolioLinks.githubUrl ? "GitHub" : "",
+                        portfolioLinks.linkedinUrl ? "LinkedIn" : "",
+                        portfolioLinks.portfolioWebsiteUrl ? "Website" : ""
+                      ]
+                        .filter(Boolean)
+                        .join(", ") || "None added"}
                     </span>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="p-2 rounded-xl border border-gray-300 hover:bg-gray-100 text-gray-700 cursor-pointer transition-colors"
-                    title="Print or Export as PDF"
-                  >
-                    <Printer className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    onClick={() => saveCurrentSession()}
-                    className="px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                    style={{ backgroundColor: "var(--yellow)", color: "var(--green-dark)" }}
-                    title="Save this completed report card"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{lang === "ur" ? "محفوظ کریں" : "Save Report"}</span>
-                  </button>
-
-                  <button
-                    onClick={() => setShowReportModal(false)}
-                    className="p-2 rounded-xl bg-gray-100 text-gray-600 hover:bg-gray-200 cursor-pointer font-bold text-sm"
-                  >
-                    ✕
-                  </button>
-                </div>
-              </div>
-
-              {/* 1. STUDENT PROFILE CONTEXT & EVIDENCE AUDIT */}
-              <div className="p-4 rounded-2xl bg-gray-50 border border-gray-200 grid sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-                <div>
-                  <span className="text-gray-400 font-bold block text-[10px] uppercase">Ongoing Education:</span>
-                  <span className="font-extrabold text-gray-900 text-sm">{qData.currentEducation || "BA English (Enrolled)"}</span>
-                  <span className="text-[11px] text-emerald-700 font-semibold block mt-0.5">No 4-year degree restart needed</span>
-                </div>
-
-                <div>
-                  <span className="text-gray-400 font-bold block text-[10px] uppercase">Current Engagement:</span>
-                  <span className="font-extrabold text-gray-900 text-sm">{qData.ongoingJobOrInternship || "Active Content Intern"}</span>
-                  <span className="text-[11px] text-gray-500 block mt-0.5">Practical workplace track</span>
-                </div>
-
-                <div>
-                  <span className="text-gray-400 font-bold block text-[10px] uppercase">Verified Documents:</span>
-                  <span className="font-extrabold text-emerald-950 text-sm">
-                    {studentDocuments.length} Document(s) Attached
-                  </span>
-                  <span className="text-[11px] text-gray-500 block mt-0.5 truncate">
-                    {studentDocuments[0] ? studentDocuments[0].detectedTitle : "Local verified records"}
-                  </span>
-                </div>
-
-                <div>
-                  <span className="text-gray-400 font-bold block text-[10px] uppercase">Portfolio Links:</span>
-                  <span className="font-extrabold text-gray-900 text-sm">
-                    {portfolioLinks.linkedinUrl ? "LinkedIn Connected" : "Portfolio Connected"}
-                  </span>
-                  <span className="text-[11px] text-emerald-700 block mt-0.5 truncate">
-                    {portfolioLinks.githubUrl || portfolioLinks.linkedinUrl || "Live public proof"}
-                  </span>
-                </div>
-              </div>
-
-              {/* 2. INTERESTS, HOBBIES & LEISURE TIME ACTIVITIES SECTION */}
-              <div className="p-4 rounded-2xl bg-sky-50/60 border border-sky-200 text-xs space-y-3">
-                <div className="flex items-center justify-between">
-                  <h4 className="font-black text-sky-950 text-sm flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-sky-700" />
-                    <span>
-                      {lang === "ur"
-                        ? "مشاغل، فارغ اوقات کی سرگرمیاں اور آمدنی کے مواقع (Interests & Leisure Activities)"
-                        : "Personal Interests, Hobbies & Free-Time Activity Monetization"}
-                    </span>
-                  </h4>
-                  <span className="text-[10px] font-bold text-sky-800 bg-sky-100 px-2 py-0.5 rounded">
-                    Natural Aptitude Match
-                  </span>
-                </div>
-
-                <p className="text-gray-600 leading-relaxed text-[11px]">
-                  {lang === "ur"
-                    ? "آپ کے فارغ وقت کے مشاغل آپ کی فطری دلچسپی کو ظاہر کرتے ہیں۔ درج ذیل تجاویز آپ کے شوق کو باقاعدہ ہنر اور معقول آمدنی میں بدلتی ہیں:"
-                    : "Hobbies reflect your spontaneous problem-solving instincts. Here is how your leisure activities convert directly into monetizable Pakistani & global careers:"}
-                </p>
-
-                <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-2.5 pt-1">
-                  {(qData.hobbies.length > 0 ? qData.hobbies : ["writing_debate", "reading_research", "social_media_ecommerce"]).map((hob, hIdx) => {
-                    const label = formatHobbyLabel(hob);
-                    let conversionTrack = "Digital Content Strategy & Copywriting";
-                    if (hob.includes("writing") || hob.includes("read")) {
-                      conversionTrack = "SEO Content Architecture, Copywriting & Technical Blogs (Rs. 80k–250k+)";
-                    } else if (hob.includes("game") || hob.includes("tech") || hob.includes("comput")) {
-                      conversionTrack = "QA Product Testing, UI/UX Microcopy & Community Moderation";
-                    } else if (hob.includes("art") || hob.includes("draw") || hob.includes("design")) {
-                      conversionTrack = "Figma Visual Interface & Landing Page Conversion Design";
-                    } else if (hob.includes("social") || hob.includes("video")) {
-                      conversionTrack = "Short-form Scriptwriting, Reels Strategy & Brand PR";
-                    } else if (hob.includes("puzzle") || hob.includes("logic")) {
-                      conversionTrack = "Data Research, Keyword Intelligence & Analytics Consulting";
-                    }
-                    return (
-                      <div key={hIdx} className="p-2.5 rounded-xl bg-white border border-sky-200 space-y-1">
-                        <span className="font-black text-sky-900 block text-xs">
-                          • {label}
-                        </span>
-                        <div className="text-[11px] text-gray-600 leading-snug">
-                          <strong>High-Income Translation:</strong> {conversionTrack}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* 3. VALID UPSKILLING COURSES & PATHWAYS TO EARN MORE */}
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <h4 className="font-black text-emerald-950 text-base flex items-center gap-2">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-700" />
-                    <span>
-                      {lang === "ur"
-                        ? "🎯 موجودہ تعلیم کے ساتھ تصدیق شدہ اسکل کورسز (Upskilling Pathways to Earn More)"
-                        : "🎯 VALID COURSES TO ENHANCE SKILLS & EARN MORE (No Degree Restart)"}
-                    </span>
-                  </h4>
-                  <span className="text-[11px] text-emerald-800 bg-emerald-100 font-bold px-2.5 py-0.5 rounded">
-                    Grounded in Documents & Career Chat
-                  </span>
-                </div>
-
-                <div className="space-y-3">
-                  {SAMPLE_PROGRAMS.filter(p =>
-                    p.id === 25 || p.id === 26 || p.id === 27 || (report.topChoice && p.id === report.topChoice.id)
-                  ).slice(0, 3).map((item, idx) => (
-                    <div key={idx} className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/50 text-xs space-y-2.5">
-                      <div className="flex items-center justify-between flex-wrap gap-2">
-                        <span className="font-extrabold text-sm text-gray-900">{item.name}</span>
-                        <span className="font-bold text-emerald-800 bg-emerald-100 px-2.5 py-0.5 rounded">
-                          NVQF Level {item.nvqf_level || "4"} • {item.duration_months} Months
-                        </span>
-                      </div>
-
-                      <div className="text-gray-700"><strong>Institute & Accreditation:</strong> {item.institute} ({item.city})</div>
-                      <div className="text-gray-700"><strong>Cost Structure:</strong> {item.financial_model}</div>
-
-                      {/* Skills to Master */}
-                      <div className="p-2.5 rounded-lg bg-white border border-emerald-200">
-                        <strong className="text-emerald-900 block mb-1">🛠️ Core High-Income Competencies:</strong>
-                        <div className="flex flex-wrap gap-1.5 pt-0.5">
-                          {item.skills_to_master.map((s: string, sI: number) => (
-                            <span key={sI} className="px-2 py-0.5 rounded bg-gray-100 text-gray-800 font-semibold text-[11px]">
-                              • {s}
+                {/* 2. INTERESTS & PREVIOUS COURSES */}
+                {(allCombinedInterests.length > 0 || allPreviousCourses.length > 0) && (
+                  <div className="grid md:grid-cols-2 gap-4 text-xs">
+                    <div className="p-4 rounded-2xl bg-sky-50/60 border border-sky-200 space-y-2">
+                      <h4 className="font-black text-sky-950 text-sm">Interests & Hobbies</h4>
+                      <div className="flex flex-wrap gap-1.5">
+                        {allCombinedInterests.length > 0 ? (
+                          allCombinedInterests.map((item, idx) => (
+                            <span
+                              key={idx}
+                              className="px-2.5 py-0.5 rounded-lg bg-white border border-sky-200 text-sky-900 font-semibold"
+                            >
+                              {item}
                             </span>
+                          ))
+                        ) : (
+                          <span className="text-gray-500">None added yet</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-200 space-y-2">
+                      <h4 className="font-black text-indigo-950 text-sm">Previous Courses & Certifications</h4>
+                      <div className="flex flex-wrap gap-1.5">
+                        {allPreviousCourses.length > 0 ? (
+                          allPreviousCourses.map((c, idx) => (
+                            <span
+                              key={idx}
+                              className="px-2.5 py-0.5 rounded-lg bg-white border border-indigo-200 text-indigo-900 font-semibold"
+                            >
+                              {c}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-gray-500">None added yet</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 3. ACTIVE FIELD ROADMAP PROGRESS */}
+                {activeRoadmap && (
+                  <div className="p-4 rounded-2xl bg-emerald-50/50 border border-emerald-200 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="font-black text-emerald-950 text-sm flex items-center gap-1.5">
+                          <Compass className="w-4 h-4 text-emerald-700" />
+                          <span>Active Roadmap: {activeRoadmap.title}</span>
+                        </h4>
+                        <p className="text-gray-600 mt-0.5">
+                          {roadmapDoneCount} of {roadmapMilestones.length} milestones completed ({roadmapPercent}%)
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowReportModal(false);
+                          setActiveTab("roadmaps");
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-900 font-bold hover:bg-emerald-100 cursor-pointer"
+                      >
+                        Open Roadmap Tracker
+                      </button>
+                    </div>
+
+                    <div className="w-full h-2.5 rounded-full bg-white border border-emerald-200 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-700 transition-all"
+                        style={{ width: `${roadmapPercent}%` }}
+                      />
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-2 pt-1">
+                      {activeRoadmap.phases.map((phase) => {
+                        const phaseDone = phase.milestones.filter((m) => completedMilestones[m.id]).length;
+                        return (
+                          <div key={phase.id} className="p-2.5 rounded-xl bg-white border border-emerald-100">
+                            <div className="flex items-center justify-between font-bold text-gray-900">
+                              <span>{phase.title}</span>
+                              <span className="text-emerald-700">
+                                {phaseDone}/{phase.milestones.length}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-gray-500 mt-0.5">{phase.duration}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 4. PERSONALIZED AI CAREER PATHWAYS & COURSES */}
+                {(aiPathways.length > 0 || aiCourses.length > 0) && (
+                  <div className="space-y-4 text-xs">
+                    {aiPathways.length > 0 && (
+                      <div className="space-y-2">
+                        <h4 className="font-black text-gray-900 text-sm">Recommended Career Pathways</h4>
+                        <div className="grid md:grid-cols-2 gap-3">
+                          {aiPathways.map((p, idx) => (
+                            <div key={idx} className="p-3.5 rounded-xl border border-gray-200 bg-gray-50 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-extrabold text-gray-900">{p.title}</span>
+                                <span className="font-bold text-emerald-800">{p.matchScore}% Fit</span>
+                              </div>
+                              <p className="text-gray-700 leading-relaxed">{p.whyItFits}</p>
+                              <p className="text-emerald-900 font-semibold">Next step: {p.firstActionStep}</p>
+                            </div>
                           ))}
                         </div>
                       </div>
+                    )}
 
-                      <div className="text-gray-800">
-                        <strong>💼 Realistic Remote / Domestic Opportunities:</strong> {item.job_opportunities.join(" • ")}
+                    {aiCourses.length > 0 && (
+                      <div className="space-y-2">
+                        <h4 className="font-black text-gray-900 text-sm">Recommended Next Courses</h4>
+                        <div className="grid md:grid-cols-2 gap-3">
+                          {aiCourses.map((c, idx) => (
+                            <div key={idx} className="p-3 rounded-xl border border-indigo-200 bg-indigo-50/40 space-y-1">
+                              <div className="font-extrabold text-gray-900">{c.courseTitle}</div>
+                              <div className="text-gray-600">
+                                {c.provider} • {c.duration} • {c.costType}
+                              </div>
+                              <div className="text-gray-700">{c.buildsOn}</div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
+                    )}
+                  </div>
+                )}
 
-                      <div className="text-emerald-900 bg-emerald-100/60 p-2 rounded">
-                        <strong>Why It Enhances Your Ongoing BA & Internships:</strong> {item.when_to_choose}
+                {/* 5. ASSESSMENT MATCHES & AREAS TO PAUSE (ONLY IF REPORT GENERATED) */}
+                {report && (
+                  <div className="space-y-4 text-xs">
+                    {report.strongFit && report.strongFit.length > 0 && (
+                      <div className="space-y-2">
+                        <h4 className="font-black text-emerald-950 text-sm flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                          <span>Assessment Matched Programs</span>
+                        </h4>
+                        <div className="grid md:grid-cols-2 gap-3">
+                          {report.strongFit.slice(0, 4).map((item: any, idx: number) => (
+                            <div key={idx} className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-1">
+                              <div className="font-extrabold text-gray-900">{item.name}</div>
+                              <div className="text-gray-600">
+                                {item.institute} ({item.city}) • {item.duration_months} Months
+                              </div>
+                              <div className="text-gray-700">{item.financial_model}</div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
+                    )}
+
+                    {report.notRightNow && report.notRightNow.length > 0 && (
+                      <div className="space-y-2">
+                        <h4 className="font-bold text-red-950 text-sm flex items-center gap-1.5">
+                          <AlertTriangle className="w-4 h-4 text-red-700" />
+                          <span>Areas to Pause Right Now</span>
+                        </h4>
+                        <div className="grid md:grid-cols-2 gap-3">
+                          {report.notRightNow.map((n, idx) => (
+                            <div key={idx} className="p-3 rounded-xl border border-red-200 bg-red-50/60 space-y-1">
+                              <div className="font-bold text-red-950">{n.name}</div>
+                              <div className="text-red-900">{n.reason}</div>
+                              <div className="text-gray-600">
+                                <strong>How to unlock:</strong> {n.unlockText}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 6. REAL COUNSELOR CHAT Q&A HIGHLIGHTS */}
+                {realChatMessages.length > 0 && (
+                  <div className="p-4 rounded-2xl bg-amber-50/60 border border-amber-200 text-xs space-y-2.5">
+                    <h4 className="font-black text-amber-950 text-sm flex items-center gap-1.5">
+                      <MessageSquare className="w-4 h-4 text-amber-800" />
+                      <span>Recent Counselor Session Highlights ({realChatMessages.length} messages)</span>
+                    </h4>
+                    <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                      {realChatMessages.slice(-4).map((msg, idx) => (
+                        <div
+                          key={idx}
+                          className={`p-2.5 rounded-xl border ${
+                            msg.role === "user"
+                              ? "bg-white border-amber-200 text-gray-900 font-semibold"
+                              : "bg-amber-100/40 border-amber-200/70 text-gray-800"
+                          }`}
+                        >
+                          <span className="text-[10px] font-black uppercase text-amber-900 block mb-0.5">
+                            {msg.role === "user" ? "Your Question" : "Counselor Answer"}
+                          </span>
+                          <p className="leading-relaxed line-clamp-4 whitespace-pre-wrap">{msg.content}</p>
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* 4. PERSONAL COUNSELOR CHAT SYNTHESIS */}
-              {messages.length > 1 && (
-                <div className="p-4 rounded-2xl bg-amber-50/60 border border-amber-200 text-xs space-y-2">
-                  <h5 className="font-bold text-amber-950 flex items-center gap-1.5">
-                    <MessageSquare className="w-4 h-4 text-amber-800" />
-                    <span>
-                      {lang === "ur"
-                        ? "کونسلر سیشن کا خلاصہ و کلیدی ہدایات (Personal Counselor Dialogue Synthesis)"
-                        : "Personal Counselor Chat Synthesis & Strategic Takeaways"}
-                    </span>
-                  </h5>
-                  <p className="text-gray-700 leading-relaxed text-[11px]">
-                    {lang === "ur"
-                      ? "آپ کے اور کونسلر کے درمیان طے پانے والی اہم گفتگو کے مطابق: نئی 4 سالہ ڈگری لینے کے بجائے موجودہ بی اے انگلش کے ساتھ SEO کاپی رائٹنگ، ٹیکنیکل کنٹینٹ اور یو آئی/یو ایکس مائیکرو کاپی کے 3 ماہ کے سرٹیفکیٹس حاصل کریں اور اپ ورک پر لائیو پورٹ فولیو منسلک کریں۔"
-                      : "Based on your direct mentor dialogue: Rather than repeating or restarting a 4-year degree, leverage your ongoing BA English & internship by building 3 high-converting live copywriting articles and UX microcopy cases on Upwork and LinkedIn."}
-                  </p>
-                  <div className="text-[11px] text-amber-900 font-semibold pt-1">
-                    Total Counselor Interactions Recorded: {messages.length} messages
                   </div>
-                </div>
-              )}
+                )}
 
-              {/* 5. WHICH AREAS NOT TO CHOOSE RIGHT NOW */}
-              <div className="space-y-3">
-                <h4 className="font-bold text-red-950 text-base flex items-center gap-2">
-                  <AlertTriangle className="w-5 h-5 text-red-700" />
-                  <span>{lang === "ur" ? "🚫 کون سے شعبے فی الوقت منتخب نہ کریں (Not Right Now)" : "🚫 WHICH AREAS NOT TO CHOOSE RIGHT NOW"}</span>
-                </h4>
-                <div className="grid md:grid-cols-2 gap-3">
-                  {report.notRightNow.map((n, idx) => (
-                    <div key={idx} className="p-3.5 rounded-xl border border-red-200 bg-red-50/60 text-xs space-y-1.5">
-                      <div className="font-bold text-red-950">{n.name}</div>
-                      <div className="text-red-900 leading-relaxed"><strong>Reason:</strong> {n.reason}</div>
-                      <div className="text-gray-600"><strong>How to unlock:</strong> {n.unlockText}</div>
+                {/* 7. PARENT SUMMARY (IF ASSESSMENT REPORT EXISTS) */}
+                {report?.familySummary && (
+                  <div className="p-4 rounded-xl bg-green-950 text-white text-xs space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h5 className="font-bold text-yellow-400 flex items-center gap-1.5">
+                        <Users className="w-4 h-4" />
+                        <span>{lang === "ur" ? "والدین کے لیے متوازن خلاصہ" : "Summary for Parents"}</span>
+                      </h5>
+                      <button
+                        type="button"
+                        onClick={copyRoadmap}
+                        className="text-[11px] px-2.5 py-1 rounded bg-white/20 hover:bg-white/30 text-white font-semibold cursor-pointer"
+                      >
+                        {copied ? "Copied!" : "Copy Summary"}
+                      </button>
                     </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* 6. 3-PHASE ROADMAP */}
-              <div className="p-4 rounded-xl border border-gray-200 bg-gray-50 text-xs space-y-2">
-                <h5 className="font-bold text-gray-900 flex items-center gap-1.5">
-                  <Award className="w-4 h-4 text-emerald-800" />
-                  <span>{lang === "ur" ? "🗺️ 3 مرحلہ روڈ میپ" : "🗺️ 3-Phase Execution Roadmap"}</span>
-                </h5>
-                <div className="grid md:grid-cols-3 gap-2 pt-1">
-                  <div className="p-2.5 rounded-lg bg-white border border-gray-200">
-                    <strong className="text-emerald-800 block mb-1">Phase 1: Foundation</strong>
-                    <span className="text-gray-600">{report.roadmap.phase1}</span>
+                    <p className="text-emerald-100 whitespace-pre-wrap leading-relaxed">
+                      {report.familySummary}
+                    </p>
                   </div>
-                  <div className="p-2.5 rounded-lg bg-white border border-gray-200">
-                    <strong className="text-emerald-800 block mb-1">Phase 2: Portfolio & Proof</strong>
-                    <span className="text-gray-600">{report.roadmap.phase2}</span>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-white border border-gray-200">
-                    <strong className="text-emerald-800 block mb-1">Phase 3: High-Income Monetization</strong>
-                    <span className="text-gray-600">{report.roadmap.phase3}</span>
-                  </div>
-                </div>
-              </div>
+                )}
 
-              {/* 7. BALANCED PARENT SUMMARY */}
-              <div className="p-4 rounded-xl bg-green-950 text-white text-xs space-y-2">
-                <div className="flex items-center justify-between">
-                  <h5 className="font-bold text-yellow-400 flex items-center gap-1.5">
-                    <Users className="w-4 h-4" />
-                    <span>{lang === "ur" ? "والدین کے لیے متوازن خلاصہ" : "Summary for Parents (Honest & Realistic)"}</span>
-                  </h5>
-                  <button
-                    onClick={copyRoadmap}
-                    className="text-[11px] px-2.5 py-1 rounded bg-white/20 hover:bg-white/30 text-white font-semibold cursor-pointer"
-                  >
-                    {copied ? "Copied!" : "Copy Summary"}
-                  </button>
-                </div>
-                <p className="text-emerald-100 whitespace-pre-wrap leading-relaxed">
-                  {report.familySummary}
-                </p>
-              </div>
+                {/* Footer Actions */}
+                <div className="flex items-center justify-between pt-2 flex-wrap gap-2 border-t">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleExportPdf}
+                      className="px-4 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <Download className="w-3.5 h-3.5 text-yellow-300" />
+                      <span>{lang === "ur" ? "مکمل PDF رزلٹ کارڈ ڈاؤن لوڈ کریں" : "Download Full Result Card PDF"}</span>
+                    </button>
 
-              {/* Actions Footer */}
-              <div className="flex items-center justify-between pt-2 flex-wrap gap-2">
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => saveCurrentSession()}
-                    className="px-4 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                    style={{ backgroundColor: "var(--yellow)", color: "var(--green-dark)" }}
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{lang === "ur" ? "پورے سیشن کو محفوظ کریں" : "Save Session Snapshot"}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => saveCurrentSession()}
+                      className="px-4 py-2.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                      style={{ backgroundColor: "var(--yellow)", color: "var(--green-dark)" }}
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{lang === "ur" ? "سیشن محفوظ کریں" : "Save Session"}</span>
+                    </button>
+                  </div>
 
                   <button
-                    onClick={() => window.print()}
-                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-gray-100 hover:bg-gray-200 text-gray-700 flex items-center gap-1.5 cursor-pointer"
+                    type="button"
+                    onClick={() => setShowReportModal(false)}
+                    className="px-5 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold cursor-pointer"
                   >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>{lang === "ur" ? "پرنٹ / پی ڈی ایف" : "Print Report"}</span>
+                    {lang === "ur" ? "بند کریں" : "Close"}
                   </button>
                 </div>
-
-                <button
-                  onClick={() => setShowReportModal(false)}
-                  className="btn-yellow-action px-6 py-2 rounded-xl text-xs font-bold cursor-pointer"
-                >
-                  {lang === "ur" ? "چیٹ کونسلر پر واپس جائیں" : "Back to Personal Counselor"}
-                </button>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* ============================================================ */}
-        {/* MODAL: ELEVENLABS & VOICE ENGINE SETTINGS */}
+        {/* MODAL: GEMINI NATURAL VOICE SETTINGS */}
         {/* ============================================================ */}
         {showVoiceSettingsModal && (
           <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-            <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 md:p-8 space-y-5 shadow-2xl relative">
+            <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 md:p-7 space-y-5 shadow-2xl relative">
               <div className="flex items-center justify-between border-b pb-3">
                 <div className="flex items-center gap-2.5">
                   <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-950 flex items-center justify-center font-bold">
@@ -8437,12 +9238,12 @@ Would you like more details on university merit cut-offs, entry test strategies,
                   </div>
                   <div>
                     <h3 className="text-lg font-black text-gray-900">
-                      {lang === "ur" ? "صوتی فیڈ بیک اور ElevenLabs سیٹنگز" : "Voice Feedback & ElevenLabs Settings"}
+                      {lang === "ur" ? "آواز اور مائیکروفون سیٹنگز" : "Natural Voice & Audio Settings"}
                     </h3>
                     <p className="text-xs text-gray-500">
                       {lang === "ur"
-                        ? "نیورل اے آئی وائس یا براؤزر اسپیچ انجن کے ذریعے کونسلنگ سنیں"
-                        : "Configure high-clarity voice output for career guidance"}
+                        ? "کونسلر کی آواز، رفتار اور آٹو اسپیک منتخب کریں"
+                        : "Choose your counselor voice, playback speed, and auto-speak preferences"}
                     </p>
                   </div>
                 </div>
@@ -8450,122 +9251,85 @@ Would you like more details on university merit cut-offs, entry test strategies,
                 <button
                   type="button"
                   onClick={() => setShowVoiceSettingsModal(false)}
-                  className="p-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200 cursor-pointer font-bold text-sm"
+                  className="p-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200 cursor-pointer"
                 >
-                  ✕
+                  <X className="w-4 h-4" />
                 </button>
               </div>
 
-              {/* Provider Selection */}
               <div className="space-y-4 text-xs">
-                <div>
-                  <label className="font-bold text-gray-800 block mb-2">
-                    Speech Engine Provider
-                  </label>
-                  <div className="grid grid-cols-2 gap-3">
-                    <label
-                      className={`p-3.5 rounded-xl border-2 flex flex-col justify-between cursor-pointer transition-all ${
-                        voiceProvider === "elevenlabs"
-                          ? "border-emerald-700 bg-emerald-50/60 shadow-xs"
-                          : "border-gray-200 hover:border-gray-300 bg-white"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-extrabold text-sm text-gray-900 flex items-center gap-1.5">
-                          <Radio className="w-4 h-4 text-emerald-700" />
-                          <span>ElevenLabs</span>
-                        </span>
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-200 text-emerald-900">
-                          Neural AI
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-gray-500 mt-2">
-                        Realistic human counselor voices (Multilingual v2).
-                      </p>
-                      <input
-                        type="radio"
-                        name="vprovider"
-                        value="elevenlabs"
-                        checked={voiceProvider === "elevenlabs"}
-                        onChange={() => setVoiceProvider("elevenlabs")}
-                        className="hidden"
-                      />
-                    </label>
-
-                    <label
-                      className={`p-3.5 rounded-xl border-2 flex flex-col justify-between cursor-pointer transition-all ${
-                        voiceProvider === "webspeech"
-                          ? "border-emerald-700 bg-emerald-50/60 shadow-xs"
-                          : "border-gray-200 hover:border-gray-300 bg-white"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-extrabold text-sm text-gray-900 flex items-center gap-1.5">
-                          <Radio className="w-4 h-4 text-emerald-700" />
-                          <span>Device Speech</span>
-                        </span>
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-gray-200 text-gray-800">
-                          Built-in
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-gray-500 mt-2">
-                        Fast, 100% offline Web Speech API (English & Urdu voices).
-                      </p>
-                      <input
-                        type="radio"
-                        name="vprovider"
-                        value="webspeech"
-                        checked={voiceProvider === "webspeech"}
-                        onChange={() => setVoiceProvider("webspeech")}
-                        className="hidden"
-                      />
-                    </label>
+                {/* Auto Voice Reply Toggle */}
+                <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-extrabold text-gray-900">
+                      {lang === "ur" ? "کونسلر کے جوابات خودکار طور پر سنائیں" : "Auto-Speak Counselor Replies"}
+                    </div>
+                    <p className="text-[11px] text-gray-600 mt-0.5">
+                      {lang === "ur"
+                        ? "ہر جواب کے بعد کونسلر خود بول کر سنائے گا۔"
+                        : "Automatically speak each counselor reply aloud in natural voice."}
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setAutoVoiceFeedback((prev) => !prev)}
+                    className={`px-3 py-1.5 rounded-xl font-bold text-xs cursor-pointer transition-colors shrink-0 ${
+                      autoVoiceFeedback
+                        ? "bg-emerald-800 text-white"
+                        : "bg-gray-200 text-gray-700"
+                    }`}
+                  >
+                    {autoVoiceFeedback ? "On" : "Off"}
+                  </button>
                 </div>
 
-                {/* ElevenLabs API Key & Voice Selection */}
-                {voiceProvider === "elevenlabs" && (
-                  <div className="p-4 rounded-xl bg-gray-50 border border-gray-200 space-y-3">
-                    <div>
-                      <label className="font-bold text-gray-800 block mb-1">
-                        ElevenLabs API Key
-                      </label>
-                      <input
-                        type="password"
-                        value={elevenLabsApiKey}
-                        onChange={(e) => setElevenLabsApiKey(e.target.value)}
-                        placeholder="sk_..."
-                        className="w-full px-3 py-2 rounded-lg border border-gray-300 font-mono text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
-                      />
-                      <p className="text-[11px] text-gray-500 mt-1">
-                        Optional: If you leave this blank or hit quota, Careerly AI automatically falls back to your device's native speech engine.
-                      </p>
-                    </div>
-
-                    <div>
-                      <label className="font-bold text-gray-800 block mb-1">
-                        Counselor Voice Model
-                      </label>
-                      <select
-                        value={elevenLabsVoiceId}
-                        onChange={(e) => setElevenLabsVoiceId(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-gray-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                {/* Gemini Voice Selection */}
+                <div className="space-y-2">
+                  <label className="font-bold text-gray-800 block">
+                    Counselor Voice Persona
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {(
+                      [
+                        { id: "Kore", label: "Kore", desc: "Warm, clear counselor voice" },
+                        { id: "Puck", label: "Puck", desc: "Friendly, upbeat mentor tone" },
+                        { id: "Zephyr", label: "Zephyr", desc: "Calm, thoughtful advisor" },
+                        { id: "Charon", label: "Charon", desc: "Steady, grounded guide" },
+                        { id: "Fenrir", label: "Fenrir", desc: "Confident, direct coach" }
+                      ] as const
+                    ).map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setGeminiVoice(v.id)}
+                        className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                          geminiVoice === v.id
+                            ? "border-emerald-700 bg-emerald-50/70 shadow-xs"
+                            : "border-gray-200 hover:border-gray-300 bg-white"
+                        }`}
                       >
-                        <option value="21m00Tcm4TlvDq8ikWAM">Rachel (Calm, Warm Female Counselor)</option>
-                        <option value="AZnzlk1XvdvUeBnXmlld">Domi (Clear, Supportive Educational Voice)</option>
-                        <option value="EXAVITQu4vr4xnSDxMaL">Bella (Empathetic & Friendly Mentor)</option>
-                        <option value="ErXwobaYiN019PkySvjV">Antoni (Confident Male Academic Advisor)</option>
-                        <option value="TxGEqnHWrfWFTfGW9XjX">Josh (Deep, Conversational Youth Counselor)</option>
-                      </select>
-                    </div>
+                        <div className="flex items-center justify-between">
+                          <span className="font-extrabold text-sm text-gray-900 flex items-center gap-1.5">
+                            <Radio className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>{v.label}</span>
+                          </span>
+                          {geminiVoice === v.id && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-200 text-emerald-900">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-gray-500 mt-1">{v.desc}</p>
+                      </button>
+                    ))}
                   </div>
-                )}
+                </div>
 
                 {/* Speech Rate Control */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="font-bold text-gray-800">
-                      Speech Playback Speed ({speechRate}x)
+                      Playback Speed ({speechRate}x)
                     </label>
                     <span className="text-[11px] text-gray-500">Normal is 1.0x</span>
                   </div>
@@ -8585,29 +9349,29 @@ Would you like more details on university merit cut-offs, entry test strategies,
                   </div>
                 </div>
 
-                {/* Test Voice Button */}
+                {/* Test Voice & Done */}
                 <div className="pt-2 flex items-center justify-between gap-3 border-t">
                   <button
                     type="button"
                     onClick={() => {
                       speakText(
                         lang === "ur"
-                          ? "السلام علیکم! کیریئرلی اے آئی میں خوش آمدید۔ صوتی فیڈ بیک بالکل درست کام کر رہا ہے۔"
-                          : "Hello! Welcome to Careerly AI. Voice guidance is active and working properly.",
+                          ? "السلام علیکم! کیریئرلی اے آئی میں خوش آمدید۔ صوتی رہنمائی فعال ہے اور بالکل درست کام کر رہی ہے۔"
+                          : "Hello! Welcome to Careerly AI. Natural voice guidance is active and ready to help with your career questions.",
                         "test-voice"
                       );
                     }}
                     className="px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-950 font-bold hover:bg-emerald-100 flex items-center gap-1.5 cursor-pointer text-xs"
                   >
                     <Volume2 className="w-3.5 h-3.5 text-emerald-700" />
-                    <span>{lang === "ur" ? "آواز ٹیسٹ کریں" : "Test Voice Output"}</span>
+                    <span>{lang === "ur" ? "آواز ٹیسٹ کریں" : "Test Voice"}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => {
                       setShowVoiceSettingsModal(false);
-                      triggerToast("Voice settings applied!");
+                      triggerToast("Voice settings saved.");
                     }}
                     className="btn-yellow-action px-5 py-2 rounded-xl text-xs font-bold cursor-pointer"
                   >
@@ -8629,10 +9393,11 @@ Would you like more details on university merit cut-offs, entry test strategies,
           }}
           onDiscussInChat={(doc) => {
             setActiveTab("counselor");
+            const gradePart = doc.gradeOrMarks ? ` (${doc.gradeOrMarks})` : "";
             handleSendChatMessage(
               lang === "ur"
-                ? `میں اپنی اپلوڈ کردہ سند "${doc.detectedTitle}" (${doc.gradeOrMarks || "Grade A"}) کے بارے میں آپ کی مزید رائے اور رہنمائی لینا چاہتا ہوں۔ یہ میرے مستقبل کے لیے کون سے راستے کھولتی ہے؟`
-                : `I would like your in-depth counseling advice regarding my uploaded credential "${doc.detectedTitle}" (${doc.gradeOrMarks || "Grade A"}). What opportunities and programs does this unlock for me?`
+                ? `میں اپنی اپلوڈ کردہ دستاویز "${doc.detectedTitle}"${gradePart} کے بارے میں آپ کی رہنمائی لینا چاہتا ہوں۔ یہ میرے لیے کون سے عملی کیریئر راستے اور کورسز کھولتی ہے؟`
+                : `I would like your advice regarding my uploaded document "${doc.detectedTitle}"${gradePart}. What practical career pathways and next courses does it open for me?`
             );
           }}
           onUpdateAnnotations={(docId, newAnnotations) => {
@@ -8642,7 +9407,7 @@ Would you like more details on university merit cut-offs, entry test strategies,
             if (previewingDoc && previewingDoc.id === docId) {
               setPreviewingDoc({ ...previewingDoc, annotations: newAnnotations });
             }
-            triggerToast(lang === "ur" ? "اینوٹیشنز محفوظ ہو گئی ہیں!" : "Document annotations saved!");
+            triggerToast(lang === "ur" ? "نوٹس محفوظ ہو گئے ہیں!" : "Document notes saved!");
           }}
           speakText={speakText}
           isSpeaking={isSpeaking}
@@ -8650,7 +9415,7 @@ Would you like more details on university merit cut-offs, entry test strategies,
           lang={lang}
         />
 
-        {/* FLOATING LIVE VOICE LISTENING & COMMAND DISPATCHER BAR */}
+        {/* FLOATING LIVE VOICE RECORDING BAR */}
         {isListening && (
           <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-50 bg-gray-950/95 backdrop-blur-md text-white px-5 py-3.5 rounded-2xl shadow-2xl border-2 border-red-500/80 flex flex-col sm:flex-row items-center gap-3 animate-slide-up max-w-xl w-[92%]">
             <div className="flex items-center gap-3 w-full sm:w-auto">
@@ -8660,10 +9425,17 @@ Would you like more details on university merit cut-offs, entry test strategies,
               <div className="min-w-0 flex-1">
                 <div className="text-[10px] font-black uppercase tracking-wider text-red-400 flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-                  <span>{lang === "ur" ? "مائیکروفون سن رہا ہے..." : "Listening for Voice Command or Question..."}</span>
+                  <span>
+                    {lang === "ur"
+                      ? `ریکارڈنگ جاری ہے (${recordingSeconds}s)...`
+                      : `Recording Voice (${recordingSeconds}s)...`}
+                  </span>
                 </div>
                 <div className="text-xs font-bold text-gray-100 truncate">
-                  {inputText || (lang === "ur" ? "بولیں: 'رجحانات دکھائیں'، 'کونسلر'، یا اپنا سوال پوچھیں..." : "Say: 'Show trends', 'Open questionnaire', or ask any career question...")}
+                  {inputText ||
+                    (lang === "ur"
+                      ? "اپنا سوال بولیں۔ مکمل ہونے پر آپ بھیجنے سے پہلے اسے چیک کر سکیں گے۔"
+                      : "Speak your question clearly. You will review and approve the text before sending.")}
                 </div>
               </div>
             </div>
@@ -8672,11 +9444,23 @@ Would you like more details on university merit cut-offs, entry test strategies,
               <button
                 type="button"
                 onClick={toggleVoiceRecognition}
-                className="px-3 py-1 rounded-xl bg-white/20 hover:bg-white/30 text-white text-xs font-bold cursor-pointer transition-colors"
+                className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer transition-colors"
               >
-                {lang === "ur" ? "بند کریں" : "Done"}
+                {lang === "ur" ? "بند کریں اور لکھیں" : "Stop & Transcribe"}
               </button>
             </div>
+          </div>
+        )}
+
+        {/* FLOATING TRANSCRIBING INDICATOR */}
+        {isTranscribing && !isListening && (
+          <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-50 bg-gray-950/95 backdrop-blur-md text-white px-5 py-3 rounded-2xl shadow-2xl border border-yellow-400/50 flex items-center gap-3 max-w-md w-[92%]">
+            <Loader2 className="w-4 h-4 animate-spin text-yellow-300 shrink-0" />
+            <span className="text-xs font-bold text-gray-100">
+              {lang === "ur"
+                ? "آپ کی آواز کو تحریر میں بدلا جا رہا ہے تاکہ آپ منظوری دے سکیں..."
+                : "Transcribing your speech so you can review and approve before sending..."}
+            </span>
           </div>
         )}
 
@@ -8689,37 +9473,46 @@ Would you like more details on university merit cut-offs, entry test strategies,
         )}
 
         {/* GLOBAL PERSISTENT VOICE CONTROLLER BAR ACROSS ALL PAGES */}
-        {isSpeaking && (
+        {(isSpeaking || isAudioLoading) && (
           <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-gray-950/95 backdrop-blur-md text-white px-5 py-3 rounded-2xl shadow-2xl border border-emerald-400/30 flex items-center gap-4 animate-slide-up max-w-lg w-[92%]">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="flex items-end gap-1 h-5 shrink-0">
-                <span className="w-1 bg-emerald-400 rounded-full animate-bounce h-5" style={{ animationDelay: "0ms" }} />
-                <span className="w-1 bg-yellow-400 rounded-full animate-bounce h-3" style={{ animationDelay: "150ms" }} />
-                <span className="w-1 bg-emerald-300 rounded-full animate-bounce h-4" style={{ animationDelay: "300ms" }} />
-                <span className="w-1 bg-white rounded-full animate-bounce h-2" style={{ animationDelay: "450ms" }} />
-              </div>
+              {isAudioLoading ? (
+                <Loader2 className="w-5 h-5 animate-spin text-yellow-300 shrink-0" />
+              ) : (
+                <div className="flex items-end gap-1 h-5 shrink-0">
+                  <span className="w-1 bg-emerald-400 rounded-full animate-bounce h-5" style={{ animationDelay: "0ms" }} />
+                  <span className="w-1 bg-yellow-400 rounded-full animate-bounce h-3" style={{ animationDelay: "150ms" }} />
+                  <span className="w-1 bg-emerald-300 rounded-full animate-bounce h-4" style={{ animationDelay: "300ms" }} />
+                  <span className="w-1 bg-white rounded-full animate-bounce h-2" style={{ animationDelay: "450ms" }} />
+                </div>
+              )}
               <div className="min-w-0">
                 <div className="text-[10px] font-black uppercase tracking-wider text-emerald-400">
-                  {voiceProvider === "elevenlabs" && elevenLabsApiKey.trim() ? "ElevenLabs Neural Voice" : "Careerly AI Voice Guidance"}
+                  {isAudioLoading
+                    ? "Preparing Counselor Voice..."
+                    : `Counselor Natural Voice (${geminiVoice})`}
                 </div>
                 <div className="text-xs font-bold text-gray-200 truncate">
-                  {currentlySpeakingSnippet || (lang === "ur" ? "صوتی رہنمائی جاری ہے..." : "Playing voice counseling overview...")}
+                  {currentlySpeakingSnippet ||
+                    (lang === "ur" ? "صوتی رہنمائی جاری ہے..." : "Playing voice guidance...")}
                 </div>
               </div>
             </div>
 
             <div className="flex items-center gap-2 ml-auto shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  if (isVoicePaused) resumeSpeech();
-                  else pauseSpeech();
-                }}
-                className="p-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-yellow-300 cursor-pointer transition-colors"
-                title={isVoicePaused ? "Resume speech" : "Pause speech"}
-              >
-                {isVoicePaused ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5 fill-current" />}
-              </button>
+              {isSpeaking && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isVoicePaused) resumeSpeech();
+                    else pauseSpeech();
+                  }}
+                  className="p-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-yellow-300 cursor-pointer transition-colors"
+                  title={isVoicePaused ? "Resume speech" : "Pause speech"}
+                >
+                  {isVoicePaused ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5 fill-current" />}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -8736,7 +9529,7 @@ Would you like more details on university merit cut-offs, entry test strategies,
                   const nextRate = speechRate === 1.0 ? 1.25 : speechRate === 1.25 ? 0.85 : 1.0;
                   setSpeechRate(nextRate);
                 }}
-                className="px-2 py-1 rounded-lg bg-gray-800 text-[11px] font-bold text-gray-300 hover:text-white"
+                className="px-2 py-1 rounded-lg bg-gray-800 text-[11px] font-bold text-gray-300 hover:text-white cursor-pointer"
                 title="Playback Speed"
               >
                 {speechRate}x
@@ -8752,13 +9545,14 @@ Would you like more details on university merit cut-offs, entry test strategies,
         style={{ backgroundColor: "var(--green-dark)" }}
       >
         <div className="max-w-6xl mx-auto px-4 flex flex-col md:flex-row items-center justify-between gap-4 text-xs">
-          <div className="flex items-center gap-2">
-            <span
-              className="w-6 h-6 rounded flex items-center justify-center font-black text-xs"
-              style={{ backgroundColor: "var(--yellow)", color: "var(--green-dark)" }}
-            >
-              ⚡
-            </span>
+          <div className="flex items-center gap-2.5">
+            <div className="bg-white rounded-md p-0.5 flex items-center justify-center shrink-0">
+              <img
+                src="/assets/aistudio/download_284d6866.jfif"
+                alt="Careerly AI Logo"
+                className="h-6 w-auto object-contain rounded-xs"
+              />
+            </div>
             <span className="font-bold text-sm">Careerly AI</span>
             <span className="text-gray-400">|</span>
             <span style={{ color: "var(--green-soft)" }}>

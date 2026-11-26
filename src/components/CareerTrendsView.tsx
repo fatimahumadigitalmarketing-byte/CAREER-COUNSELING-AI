@@ -425,7 +425,7 @@ export const CareerTrendsView: React.FC<CareerTrendsViewProps> = ({
         <div className="relative z-10 max-w-3xl space-y-3">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 backdrop-blur-md border border-white/20 text-yellow-300 text-xs font-black tracking-wide">
             <Sparkles className="w-3.5 h-3.5" />
-            <span>{lang === "ur" ? "پاکستان مارکیٹ ڈیمانڈ ریڈار (2024-2028)" : "PAKISTAN CAREER DEMAND RADAR (2024–2028)"}</span>
+            <span>{lang === "ur" ? "پاکستان مارکیٹ ڈیمانڈ ریڈار (2024 تا 2028)" : "PAKISTAN CAREER DEMAND RADAR (2024 to 2028)"}</span>
           </div>
 
           <h2 className="text-2xl md:text-3xl font-black tracking-tight text-white">
@@ -481,7 +481,7 @@ export const CareerTrendsView: React.FC<CareerTrendsViewProps> = ({
             }`}
           >
             <Clock className="w-4 h-4 text-yellow-300" />
-            <span>{lang === "ur" ? "کیریئر ٹرینڈ ٹائم لائن (2020 تا 2028)" : "Career Trend Timeline (2020–2028)"}</span>
+            <span>{lang === "ur" ? "کیریئر ٹرینڈ ٹائم لائن (2020 تا 2028)" : "Career Trend Timeline (2020 to 2028)"}</span>
           </button>
         </div>
 
@@ -733,7 +733,7 @@ export const CareerTrendsView: React.FC<CareerTrendsViewProps> = ({
                   {/* Entry Level */}
                   <div className="p-4 rounded-2xl bg-gray-50 border border-gray-200 space-y-1 text-center">
                     <span className="text-[10px] font-black uppercase tracking-wider text-gray-500 block">
-                      {lang === "ur" ? "ابتدائی سطح (0-2 سال)" : "Entry Level (0–2 Yrs)"}
+                      {lang === "ur" ? "ابتدائی سطح (0 تا 2 سال)" : "Entry Level (0 to 2 Yrs)"}
                     </span>
                     <span className="text-base font-black text-gray-900 block">
                       Rs. {selectedSector.avgSalaryPKR.entry}
@@ -747,7 +747,7 @@ export const CareerTrendsView: React.FC<CareerTrendsViewProps> = ({
                   {/* Mid Level */}
                   <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-1 text-center">
                     <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 block">
-                      {lang === "ur" ? "درمیانی سطح (3-6 سال)" : "Mid Career (3–6 Yrs)"}
+                      {lang === "ur" ? "درمیانی سطح (3 تا 6 سال)" : "Mid Career (3 to 6 Yrs)"}
                     </span>
                     <span className="text-base font-black text-emerald-950 block">
                       Rs. {selectedSector.avgSalaryPKR.mid}
@@ -780,7 +780,7 @@ export const CareerTrendsView: React.FC<CareerTrendsViewProps> = ({
                   <h4 className="font-extrabold text-sm text-gray-900 flex items-center gap-2">
                     <BarChart3 className="w-4 h-4 text-emerald-700" />
                     <span>
-                      {lang === "ur" ? "شرح نمو و طلب کا گراف (2024 تا 2028)" : "5-Year Demand Growth Trend (2024–2028)"}
+                      {lang === "ur" ? "شرح نمو و طلب کا گراف (2024 تا 2028)" : "5-Year Demand Growth Trend (2024 to 2028)"}
                     </span>
                   </h4>
                   <span className="text-xs font-bold text-emerald-800">
@@ -1052,7 +1052,7 @@ export const CareerTrendsView: React.FC<CareerTrendsViewProps> = ({
                   {lang === "ur" ? activeMilestone.keyUpskillingActionUr : activeMilestone.keyUpskillingAction}
                 </p>
                 <div className="text-[11px] text-emerald-900 pt-1 border-t border-emerald-200/60">
-                  💡 <em>Note for ongoing students (e.g. BA English, BS, or interns): Do not restart a degree from scratch. Stack 3-month targeted micro-credentials (SEO, Copywriting, UI/UX writing) to accelerate earnings.</em>
+                  <em>Practical tip: If you are already enrolled in a degree or hold prior courses, stack focused 3-month certifications and portfolio projects onto your existing strengths instead of starting over from scratch.</em>
                 </div>
               </div>
             </div>

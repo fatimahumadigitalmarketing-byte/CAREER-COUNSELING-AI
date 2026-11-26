@@ -360,7 +360,7 @@ export const SAMPLE_CV_IMAGE = `data:image/svg+xml;utf8,${encodeURIComponent(`
     <!-- Education Section -->
     <text x="0" y="80" font-family="Arial, sans-serif" font-size="13" font-weight="bold" fill="#0B4228">ACADEMIC BACKGROUND</text>
     <text x="0" y="102" font-family="Arial, sans-serif" font-size="11" font-weight="bold" fill="#1E293B">BS Computer Science (In Progress)</text>
-    <text x="0" y="118" font-family="Arial, sans-serif" font-size="10" fill="#64748B">FAST-NUCES Lahore • 2022 – Present (CGPA 3.4)</text>
+    <text x="0" y="118" font-family="Arial, sans-serif" font-size="10" fill="#64748B">FAST-NUCES Lahore • 2022 to Present (CGPA 3.4)</text>
 
     <text x="0" y="142" font-family="Arial, sans-serif" font-size="11" font-weight="bold" fill="#1E293B">Higher Secondary Certificate (FSc Pre-Engineering)</text>
     <text x="0" y="158" font-family="Arial, sans-serif" font-size="10" fill="#64748B">Government College of Science Lahore • 81.4% Marks</text>
