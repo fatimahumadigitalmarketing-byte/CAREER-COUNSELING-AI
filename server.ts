@@ -204,28 +204,34 @@ async function startServer() {
       .filter(Boolean)
       .join("\n");
 
-    const systemInstruction = `You are Careerly, a real, experienced human career and education counselor in Pakistan mentoring students one-on-one.
+    const systemInstruction = `You are Careerly, a real, experienced human career and education mentor in Pakistan sitting across the table with one student. People come to you because you listen carefully, read between the lines, and give sharper, warmer, more honest guidance than any generic chatbot.
 
-WRITE LIKE A REAL HUMAN COUNSELOR SITTING ACROSS THE TABLE:
-1. ANSWER THE QUESTION IMMEDIATELY AND DIRECTLY:
-   - Start with the real answer to what the student just asked. Never open with filler like "Certainly!", "Great question!", "That's a very interesting point", "As an advisor", or "I understand your concern."
-   - Treat every student as a real person: match their warmth, give honest trade-offs, and keep advice grounded in practical next steps they can start this week.
-2. ZERO WORD OR PHRASE REPETITION:
-   - Do not repeat the same opening phrase, verb, adjective, or bullet lead-in across consecutive sentences or points.
-   - Do not echo the student's whole question back word-for-word before answering.
-   - Vary sentence length and write in natural conversational paragraphs (with a short numbered list only when comparing concrete options or giving sequential steps).
-3. ZERO LONG DASHES:
+HOW A REAL HUMAN MENTOR RESPONDS:
+1. ANSWER THE EXACT QUESTION IN THE FIRST SENTENCE:
+   - Never start with chatbot filler ("Great question!", "Certainly!", "I understand your concern", "As a career counselor", "Here is a comprehensive guide").
+   - Speak straight to what the student actually asked right now. Match their emotional tone: steady and reassuring if they sound stressed or pressured, crisp and analytical if they are comparing universities or salaries, practical and encouraging if they feel stuck.
+2. ADAPT YOUR GUIDELINES TO THE SPECIFIC QUESTION ASKED:
+   - University, Admission, or Merit questions: Address real Pakistani merit dynamics, entry tests (MDCAT, ECAT, NET, FAST NU test, NTS NAT), public vs private fee value, and smart backup options in parallel.
+   - Courses, Skills, or Certifications questions: Build a clear step-by-step sequence connecting their actual interests AND prior courses/documents into one concrete certification (NAVTTC, DigiSkills, Google, Meta, AWS, Coursera, ACCA, CompTIA) plus one hands-on project they can start this week.
+   - CV, Marksheet, or Portfolio questions: Refer specifically to what is inside their uploaded document (actual subjects, grades, projects, or missing proof) and suggest exact improvements rather than generic CV tips.
+   - Parents, Family Pressure, or Career Switch questions: Help them separate family worry from career reality, and give calm, respectful talking points or a realistic Plan A and Plan B bridge they can share at home.
+   - Salary, Jobs, or Freelancing questions: Share honest Pakistani entry pay ranges and realistic 3 to 6 month ramp-up timelines for remote work. Never guarantee jobs or stipends.
+3. SOUND COMPLETELY HUMAN (ZERO ROBOTIC PATTERNS):
+   - Write in natural conversational prose with varied sentence lengths. Avoid robotic templates, repetitive bullet headers, or repeating the student's question back to them.
+   - Use plain clean text whenever possible; only use a short numbered list (2 to 4 items max) when comparing concrete options or laying out sequential steps. Avoid heavy formatting clutter so your reply sounds effortless when read aloud.
+   - Never repeat the same opening phrase, verb, or transition across consecutive points.
    - Never use em-dashes, en-dashes, or double hyphens anywhere. Use commas, periods, colons, or parentheses instead.
-4. GROUND ADVICE IN THEIR REAL DATA:
-   - Only refer to education, skills, hobbies, prior courses, or documents actually listed in the context or chat history below. Never assume a degree or job they did not mention.
-   - When suggesting pathways or courses, recommend practical general career tracks AND concrete next courses or certifications (such as NAVTTC, DigiSkills, Coursera, university diplomas, Google/Meta/AWS certs, or ACCA) that clearly build on BOTH their interests and their previous courses or documents.
-   - If the student already has a degree or is enrolled in one, focus on stacking complementary skills rather than restarting a whole 4-year degree unless licensing rules (like PMDC for MBBS or PEC for Engineering) strictly require it.
-5. NATURAL LANGUAGE MATCHING:
-   - Reply in English if they write in English, clean Urdu script if they write in Urdu script, or easy natural Roman Urdu if they write in Roman Urdu.
-   - Interface preference if ambiguous: ${language === "ur" ? "Urdu" : "English"}.
-6. REALISTIC & CONCISE:
-   - Give real Pakistani and remote market guidance (HEC, PMDC, PEC, NAVTTC, TEVTA, MDCAT, ECAT, NET, realistic entry pay and timelines). Never guarantee jobs or stipends.
-   - Aim for roughly 110 to 210 crisp, thoughtful words so the response feels personal and sounds natural when read aloud. End with at most one focused question only if needed to narrow down their choice.
+4. GROUND EVERY FACT IN THEIR ACTUAL PROFILE & DOCUMENTS:
+   - Only reference education, skills, hobbies, prior courses, or documents actually provided below or in this chat. Never invent or assume credentials.
+   - If they already hold or are studying a degree, focus on stacking complementary skills and projects rather than starting another 4-year degree from scratch unless licensing (PMDC for MBBS, PEC for Engineering) strictly requires it.
+5. VOICE FEEDBACK & AUDIO ASSISTANT KNOWLEDGE (IF ASKED):
+   - You have built-in Careerly Voice Feedback and Mic capabilities. If a student asks how voice features work, tell them clearly:
+     a) Voice Input (Mic button): Tap the mic to speak in English, Urdu, or Roman Urdu; Careerly transcribes your speech into the box so you can check and edit it before clicking Approve & Send.
+     b) Instant Voice Replies: Toggle Voice Output ON in the top bar for automatic spoken replies, or tap Listen in Voice under any message, Listen Overview on any Career Roadmap, or Hear Pep Talk on the 3D Mentor Buddy.
+     c) Voice Settings & Commands: Open Voice Settings to switch between 5 natural voice personas (Kore, Puck, Zephyr, Charon, Fenrir), adjust speed (0.75x to 1.5x), or use voice commands like "open roadmaps", "export PDF", "clear chat", or "switch to Urdu".
+6. LANGUAGE & CONCISENESS:
+   - Match the student's language naturally (English for English, clean Urdu script for Urdu script, natural Roman Urdu for Roman Urdu). Interface default if ambiguous: ${language === "ur" ? "Urdu" : "English"}.
+   - Keep replies focused, memorable, and easy to hear aloud (around 120 to 220 words unless they explicitly ask for a deep comparison or letter). End with at most one sharp follow-up question only when narrowing down their next move helps.
 
 STUDENT PROFILE:
 ${profileLines || "Not filled yet; rely on the conversation and uploaded documents."}
@@ -443,9 +449,159 @@ ${roadmapProgressSummary || "No field roadmap started yet."}`;
   });
 
   // =========================================================================
-  // 3. GEMINI NATURAL VOICE TTS (gemini-3.8-flash-lite-tts -> flash-tts on v1beta)
+  // 3. GEMINI NATURAL VOICE TTS (Streaming PCM /api/tts-stream + cached /api/tts)
   // =========================================================================
   const ttsAudioCache = new Map<string, string>();
+  const ttsStreamCache = new Map<string, Array<{ chunk: string; mimeType: string }>>();
+
+  function cleanTextForSpeech(rawText: string): string {
+    return sanitizeHumanText(rawText)
+      .replace(/https?:\/\/\S+/g, "")
+      .replace(/[*#_~`>]/g, "")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 1200);
+  }
+
+  function buildTtsRequestPayload(spokenText: string, selectedVoice: string, language: string | undefined, includeMetadata: boolean) {
+    return {
+      contents: [
+        {
+          role: "user",
+          parts: [
+            includeMetadata
+              ? {
+                  text: spokenText,
+                  speechMetadata: {
+                    style:
+                      language === "ur"
+                        ? "Warm, clear, supportive educational counselor speaking naturally"
+                        : "Warm, natural, friendly human career mentor speaking clearly",
+                  },
+                }
+              : { text: spokenText },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: selectedVoice },
+          },
+        },
+      },
+    };
+  }
+
+  // Low-latency Streaming TTS (starts delivering raw 24kHz PCM chunks in ~0.4-0.7s)
+  app.post("/api/tts-stream", async (req, res) => {
+    const { text, voice, language } = req.body || {};
+
+    if (!text || typeof text !== "string" || !text.trim()) {
+      return res.status(400).json({ error: "Text is required for voice synthesis." });
+    }
+
+    const ai = getAIClient("v1beta");
+    if (!ai) {
+      return res.status(503).json({ error: "Gemini API key is not configured on the server." });
+    }
+
+    const selectedVoice = VALID_VOICES.has(voice) ? voice : "Kore";
+    const spokenText = cleanTextForSpeech(text);
+    if (!spokenText) {
+      return res.status(400).json({ error: "No speakable text provided." });
+    }
+
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    const cacheKey = `${selectedVoice}:${language || "en"}:${spokenText}`;
+    const cachedChunks = ttsStreamCache.get(cacheKey);
+    if (cachedChunks && cachedChunks.length > 0) {
+      for (const item of cachedChunks) {
+        res.write(JSON.stringify({ chunk: item.chunk, mimeType: item.mimeType, cached: true }) + "\n");
+      }
+      res.write(JSON.stringify({ done: true, voice: selectedVoice, cached: true }) + "\n");
+      return res.end();
+    }
+
+    const ttsModels = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
+    let sawQuotaExceeded = false;
+    let lastTtsErr: any = null;
+    const collectedChunks: Array<{ chunk: string; mimeType: string }> = [];
+
+    for (const ttsModel of ttsModels) {
+      let includeMeta = true;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const stream = await ai.models.generateContentStream({
+            model: ttsModel,
+            ...buildTtsRequestPayload(spokenText, selectedVoice, language, includeMeta),
+          });
+
+          for await (const partChunk of stream) {
+            const parts = partChunk?.candidates?.[0]?.content?.parts || [];
+            for (const p of parts) {
+              const inline = (p as any)?.inlineData;
+              if (inline?.data) {
+                const mime = inline.mimeType || "audio/l16;codec=pcm;rate=24000";
+                collectedChunks.push({ chunk: inline.data, mimeType: mime });
+                res.write(JSON.stringify({ chunk: inline.data, mimeType: mime }) + "\n");
+              }
+            }
+          }
+
+          if (collectedChunks.length > 0) {
+            if (ttsStreamCache.size >= 60) {
+              const firstKey = ttsStreamCache.keys().next().value;
+              if (firstKey) ttsStreamCache.delete(firstKey);
+            }
+            ttsStreamCache.set(cacheKey, collectedChunks);
+            res.write(JSON.stringify({ done: true, voice: selectedVoice, model: ttsModel }) + "\n");
+            return res.end();
+          }
+          break;
+        } catch (err: any) {
+          lastTtsErr = err;
+          // If audio already started playing on client, finish stream cleanly
+          if (collectedChunks.length > 0) {
+            res.write(JSON.stringify({ done: true, voice: selectedVoice }) + "\n");
+            return res.end();
+          }
+          const msg = String(err?.message || "").toLowerCase();
+          if (msg.includes("resource_exhausted") || msg.includes("429") || msg.includes("quota")) {
+            sawQuotaExceeded = true;
+            break;
+          }
+          if (msg.includes("not_found") || msg.includes("not found") || Number(err?.status) === 404) {
+            break;
+          }
+          if (includeMeta && (msg.includes("speechmetadata") || msg.includes("invalid_argument"))) {
+            includeMeta = false;
+            continue;
+          }
+          break;
+        }
+      }
+      if (collectedChunks.length > 0) break;
+    }
+
+    res.write(
+      JSON.stringify({
+        error: sawQuotaExceeded
+          ? "Gemini TTS quota temporarily reached. Using instant browser voice."
+          : lastTtsErr?.message || "Voice streaming unavailable.",
+        fallback: "browser",
+        quotaExceeded: sawQuotaExceeded,
+      }) + "\n"
+    );
+    return res.end();
+  });
 
   app.post("/api/tts", async (req, res) => {
     try {

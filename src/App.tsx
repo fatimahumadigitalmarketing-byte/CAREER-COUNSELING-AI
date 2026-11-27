@@ -27,7 +27,7 @@
  * 7. English & Urdu (RTL) support with official Pakistani styling
  */
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   Sparkles,
   BookOpen,
@@ -1511,6 +1511,78 @@ export default function App() {
     } catch (e) {}
   }, [manualInterests, manualPriorCourses]);
 
+  const { sortedRoadmaps, recommendedRoadmapReasons } = useMemo(() => {
+    const reasons: Record<string, string> = {};
+    const scores: Record<string, number> = {};
+    const textPool = [
+      qData.stream,
+      qData.currentEducation,
+      ...(qData.strongSubjects || []),
+      ...(qData.hobbies || []),
+      ...manualInterests,
+      ...manualPriorCourses,
+      report?.topChoice?.name || "",
+      report?.topChoice?.sector || "",
+      ...studentDocuments.flatMap((d) => [
+        d.detectedTitle,
+        ...(d.skills || []),
+        ...(d.previousCourses || []),
+        ...(d.detectedSubjects || []),
+      ]),
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    const boost = (id: string, pts: number, label: string) => {
+      scores[id] = (scores[id] || 0) + pts;
+      if (!reasons[id]) reasons[id] = label;
+    };
+
+    if (qData.stream === "pre_medical" || /mbbs|mdcat|bio|medical|nursing|pharma|clinic|health|dpt/.test(textPool)) {
+      boost("healthcare_allied", 90, "Matches your Medical / Biology background");
+    }
+    if (qData.stream === "ics" || /software|react|javascript|web|coding|programming|computer|app dev|node/.test(textPool)) {
+      boost("software_dev", 88, "Matches your Computer & Coding profile");
+    }
+    if (/ai|machine learning|data science|python|analytics|power bi|sql|statistics/.test(textPool)) {
+      boost("ai_data", 86, "Matches your AI & Data interest");
+    }
+    if (/design|figma|ui|ux|graphic|sketch|art|creative/.test(textPool)) {
+      boost("ui_ux_design", 84, "Matches your Design & Visual focus");
+    }
+    if (/writing|content|marketing|seo|copywriting|social media|english|communication/.test(textPool)) {
+      boost("content_marketing", 82, "Matches your Writing & Growth skills");
+    }
+    if (qData.stream === "pre_engineering" || /electrical|solar|circuit|physics|engineering|power|plc|dae/.test(textPool)) {
+      boost("electrical_solar", 85, "Matches your Engineering & Energy track");
+    }
+    if (qData.stream === "commerce" || /acca|finance|accounting|quickbooks|xero|commerce|audit|excel|tax/.test(textPool)) {
+      boost("finance_acca", 88, "Matches your Commerce & Finance profile");
+    }
+    if (/network|cloud|aws|cyber|it support|linux|navttc|vocational|hardware/.test(textPool)) {
+      boost("vocational_cloud", 80, "Matches your Hands-On IT & Cloud focus");
+    }
+
+    const sorted = [...allRoadmaps].sort((a, b) => {
+      if (a.isCustom && !b.isCustom) return -1;
+      if (!a.isCustom && b.isCustom) return 1;
+      return (scores[b.id] || 0) - (scores[a.id] || 0);
+    });
+
+    return { sortedRoadmaps: sorted, recommendedRoadmapReasons: reasons };
+  }, [
+    customRoadmaps,
+    qData.stream,
+    qData.currentEducation,
+    qData.strongSubjects,
+    qData.hobbies,
+    manualInterests,
+    manualPriorCourses,
+    report?.topChoice?.name,
+    report?.topChoice?.sector,
+    studentDocuments,
+  ]);
+
   // =========================================================================
   // GITHUB & LINKEDIN PORTFOLIO LINKS STATE
   // =========================================================================
@@ -1565,6 +1637,9 @@ export default function App() {
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioBufferSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const activeStreamSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+  const nextAudioPlayTimeRef = useRef<number>(0);
+  const isStreamingAudioDoneRef = useRef<boolean>(false);
   const ttsAbortRef = useRef<AbortController | null>(null);
   const speechRequestIdRef = useRef<number>(0);
   const ttsCooldownUntilRef = useRef<number>(0);
@@ -1663,8 +1738,182 @@ export default function App() {
       return;
     }
 
+    const playStreamedPcm = async (): Promise<"played" | "quota" | "failed"> => {
+      const ctx = unlockAudioContext();
+      if (!ctx) return "failed";
+      if (ctx.state === "suspended") {
+        await ctx.resume().catch(() => {});
+      }
+
+      const controller = new AbortController();
+      ttsAbortRef.current = controller;
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
+
+      try {
+        const res = await fetch("/api/tts-stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            text: cleanText.slice(0, 1100),
+            voice: geminiVoice,
+            language: customLang || lang,
+          }),
+        });
+
+        clearTimeout(timeoutId);
+        if (ttsAbortRef.current === controller) ttsAbortRef.current = null;
+
+        if (requestId !== speechRequestIdRef.current) return "played";
+        if (res.status === 429) return "quota";
+        if (!res.ok || !res.body) return "failed";
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let lineBuffer = "";
+        let startedAnyChunk = false;
+        let carryByte: number | null = null;
+        isStreamingAudioDoneRef.current = false;
+        nextAudioPlayTimeRef.current = ctx.currentTime + 0.03;
+
+        const scheduleChunk = (b64: string, mime?: string) => {
+          if (requestId !== speechRequestIdRef.current) return;
+          const rateMatch = mime ? String(mime).match(/rate=(\d+)/i) : null;
+          const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
+
+          const bin = atob(b64);
+          let byteArray = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) {
+            byteArray[i] = bin.charCodeAt(i);
+          }
+
+          // Strip WAV header if first chunk begins with "RIFF"
+          if (
+            byteArray.length > 44 &&
+            byteArray[0] === 0x52 &&
+            byteArray[1] === 0x49 &&
+            byteArray[2] === 0x46 &&
+            byteArray[3] === 0x46
+          ) {
+            byteArray = byteArray.subarray(44);
+          }
+
+          // Prepend odd carry byte from previous chunk if any
+          if (carryByte !== null) {
+            const combined = new Uint8Array(byteArray.length + 1);
+            combined[0] = carryByte;
+            combined.set(byteArray, 1);
+            byteArray = combined;
+            carryByte = null;
+          }
+          if (byteArray.length % 2 === 1) {
+            carryByte = byteArray[byteArray.length - 1];
+            byteArray = byteArray.subarray(0, byteArray.length - 1);
+          }
+
+          const sampleCount = Math.floor(byteArray.length / 2);
+          if (sampleCount <= 0) return;
+
+          const floatSamples = new Float32Array(sampleCount);
+          const view = new DataView(byteArray.buffer, byteArray.byteOffset, byteArray.byteLength);
+          for (let i = 0; i < sampleCount; i++) {
+            floatSamples[i] = view.getInt16(i * 2, true) / 32768;
+          }
+
+          const audioBuffer = ctx.createBuffer(1, sampleCount, sampleRate);
+          audioBuffer.copyToChannel(floatSamples, 0);
+
+          const source = ctx.createBufferSource();
+          source.buffer = audioBuffer;
+          source.playbackRate.value = speechRate;
+          source.connect(ctx.destination);
+
+          const startAt = Math.max(ctx.currentTime + 0.02, nextAudioPlayTimeRef.current);
+          nextAudioPlayTimeRef.current = startAt + audioBuffer.duration / Math.max(0.5, speechRate);
+          activeStreamSourcesRef.current.push(source);
+
+          if (!startedAnyChunk) {
+            startedAnyChunk = true;
+            setIsAudioLoading(false);
+            setIsSpeaking(true);
+            setIsVoicePaused(false);
+            setSpeakingId(targetId);
+          }
+
+          source.onended = () => {
+            activeStreamSourcesRef.current = activeStreamSourcesRef.current.filter((s) => s !== source);
+            if (
+              requestId === speechRequestIdRef.current &&
+              isStreamingAudioDoneRef.current &&
+              activeStreamSourcesRef.current.length === 0
+            ) {
+              resetVoicePlaybackState();
+            }
+          };
+
+          source.start(startAt);
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (requestId !== speechRequestIdRef.current) return "played";
+
+          lineBuffer += decoder.decode(value, { stream: true });
+          const lines = lineBuffer.split("\n");
+          lineBuffer = lines.pop() || "";
+
+          for (const rawLine of lines) {
+            const trimmed = rawLine.trim();
+            if (!trimmed) continue;
+            try {
+              const evt = JSON.parse(trimmed);
+              if (evt.chunk) {
+                scheduleChunk(evt.chunk, evt.mimeType);
+              } else if (evt.quotaExceeded && !startedAnyChunk) {
+                return "quota";
+              } else if (evt.error && !startedAnyChunk) {
+                return "failed";
+              }
+            } catch {}
+          }
+        }
+
+        if (lineBuffer.trim()) {
+          try {
+            const evt = JSON.parse(lineBuffer.trim());
+            if (evt.chunk) scheduleChunk(evt.chunk, evt.mimeType);
+          } catch {}
+        }
+
+        isStreamingAudioDoneRef.current = true;
+        if (startedAnyChunk && activeStreamSourcesRef.current.length === 0 && requestId === speechRequestIdRef.current) {
+          resetVoicePlaybackState();
+        }
+        return startedAnyChunk ? "played" : "failed";
+      } catch (err: any) {
+        clearTimeout(timeoutId);
+        if (err?.name === "AbortError" || requestId !== speechRequestIdRef.current) return "played";
+        return "failed";
+      }
+    };
+
     try {
       setIsAudioLoading(true);
+      const streamOutcome = await playStreamedPcm();
+      if (requestId !== speechRequestIdRef.current) return;
+
+      if (streamOutcome === "played") {
+        return;
+      }
+      if (streamOutcome === "quota") {
+        ttsCooldownUntilRef.current = Date.now() + 3 * 60 * 1000;
+        setIsAudioLoading(false);
+        fallbackWebSpeech(cleanText, targetId, requestId, customLang);
+        return;
+      }
+
+      // Unary /api/tts fallback if streaming fails
       const controller = new AbortController();
       ttsAbortRef.current = controller;
       const timeoutId = setTimeout(() => controller.abort(), 16000);
@@ -1707,7 +1956,6 @@ export default function App() {
             byteArray[i] = byteChars.charCodeAt(i);
           }
 
-          // Primary playback: unlocked AudioContext (immune to post-fetch autoplay blocks)
           const ctx = unlockAudioContext();
           if (ctx) {
             try {
@@ -1744,7 +1992,6 @@ export default function App() {
             }
           }
 
-          // Secondary playback: HTMLAudioElement
           const blob = new Blob([byteArray], { type: data.mimeType || "audio/wav" });
           const audioUrl = URL.createObjectURL(blob);
           const audio = new Audio(audioUrl);
@@ -1986,7 +2233,11 @@ export default function App() {
   };
 
   const pauseSpeech = () => {
-    if (audioBufferSourceRef.current && audioCtxRef.current && audioCtxRef.current.state === "running") {
+    if (
+      (audioBufferSourceRef.current || activeStreamSourcesRef.current.length > 0) &&
+      audioCtxRef.current &&
+      audioCtxRef.current.state === "running"
+    ) {
       audioCtxRef.current.suspend().catch(() => {});
       setIsVoicePaused(true);
     } else if (currentAudioRef.current) {
@@ -1999,7 +2250,11 @@ export default function App() {
   };
 
   const resumeSpeech = () => {
-    if (audioBufferSourceRef.current && audioCtxRef.current && audioCtxRef.current.state === "suspended") {
+    if (
+      (audioBufferSourceRef.current || activeStreamSourcesRef.current.length > 0) &&
+      audioCtxRef.current &&
+      audioCtxRef.current.state === "suspended"
+    ) {
       audioCtxRef.current.resume().catch(() => {});
       setIsVoicePaused(false);
     } else if (currentAudioRef.current) {
@@ -2013,11 +2268,23 @@ export default function App() {
 
   const stopSpeech = () => {
     speechRequestIdRef.current += 1;
+    isStreamingAudioDoneRef.current = true;
+    nextAudioPlayTimeRef.current = 0;
     if (ttsAbortRef.current) {
       try {
         ttsAbortRef.current.abort();
       } catch {}
       ttsAbortRef.current = null;
+    }
+    if (activeStreamSourcesRef.current.length > 0) {
+      activeStreamSourcesRef.current.forEach((src) => {
+        try {
+          src.onended = null;
+          src.stop();
+          src.disconnect();
+        } catch {}
+      });
+      activeStreamSourcesRef.current = [];
     }
     if (audioBufferSourceRef.current) {
       try {
@@ -2044,6 +2311,11 @@ export default function App() {
 
   // Keep audio playback speed synced in real time when changed
   useEffect(() => {
+    activeStreamSourcesRef.current.forEach((src) => {
+      try {
+        src.playbackRate.value = speechRate;
+      } catch {}
+    });
     if (audioBufferSourceRef.current) {
       try {
         audioBufferSourceRef.current.playbackRate.value = speechRate;
@@ -4909,11 +5181,11 @@ Would you like more details on university merit cut-offs, entry test strategies,
             onClick={() => setActiveTab("home")}
             className="flex items-center gap-2.5 font-bold text-xl cursor-pointer text-left rtl:text-right hover:opacity-95 transition-opacity"
           >
-            <div className="bg-white rounded-lg p-1 shadow-xs flex items-center justify-center shrink-0 border border-white/40">
+            <div className="bg-white rounded-xl p-1 shadow-xs flex items-center justify-center shrink-0 border border-white/40">
               <img
-                src="/assets/aistudio/download_284d6866.jfif"
+                src="/assets/aistudio/images_38f2a2ff.jfif"
                 alt="Careerly AI Logo"
-                className="h-8 w-auto object-contain rounded-xs"
+                className="h-10 w-10 object-contain rounded-lg"
               />
             </div>
             <div className="flex flex-col">
@@ -6562,11 +6834,11 @@ Would you like more details on university merit cut-offs, entry test strategies,
                 style={{ backgroundColor: "var(--green-dark)" }}
               >
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-lg bg-white p-1 flex items-center justify-center shadow-xs shrink-0">
+                  <div className="w-11 h-11 rounded-xl bg-white p-1 flex items-center justify-center shadow-xs shrink-0">
                     <img
-                      src="/assets/aistudio/download_284d6866.jfif"
+                      src="/assets/aistudio/images_38f2a2ff.jfif"
                       alt="Careerly AI"
-                      className="w-full h-full object-contain"
+                      className="w-full h-full object-contain rounded-lg"
                     />
                   </div>
                   <div>
@@ -6632,16 +6904,16 @@ Would you like more details on university merit cut-offs, entry test strategies,
                     </button>
                   )}
 
-                  {/* Voice Settings Button (Gemini Natural Voice Config) */}
+                  {/* Voice Settings & Knowledge Guide Button */}
                   <button
                     type="button"
                     onClick={() => setShowVoiceSettingsModal(true)}
-                    className="p-1.5 rounded text-xs font-bold bg-white/10 hover:bg-white/20 text-white border border-white/20 transition-colors cursor-pointer flex items-center gap-1"
-                    title="Gemini Voice Settings & Playback Speed"
+                    className="px-2.5 py-1.5 rounded text-xs font-bold bg-white/10 hover:bg-white/20 text-white border border-white/20 transition-colors cursor-pointer flex items-center gap-1.5"
+                    title="Open Voice Feedback Knowledge Guide, Personas & Playback Speed"
                   >
                     <Settings className="w-3.5 h-3.5" />
                     <span className="hidden md:inline text-[11px]">
-                      {`Voice (${geminiVoice})`}
+                      {lang === "ur" ? `وائس گائیڈ (${geminiVoice})` : `Voice Guide (${geminiVoice})`}
                     </span>
                   </button>
 
@@ -6917,7 +7189,8 @@ Would you like more details on university merit cut-offs, entry test strategies,
                         lang === "ur" ? "کمپیوٹر سائنس بمقابلہ سافٹ ویئر انجینئرنگ" : "Computer Science vs Software Engineering",
                         lang === "ur" ? "نسٹ اور فاسٹ کا موازنہ" : "FAST vs NUST Comparison",
                         lang === "ur" ? "گھر بیٹھے فری لانسنگ کیسے شروع کریں؟" : "How to start freelancing from home?",
-                        lang === "ur" ? "میری اپلوڈ کردہ دستاویزات کا جائزہ لیں" : "Review my uploaded documents and suggest pathways"
+                        lang === "ur" ? "میری اپلوڈ کردہ دستاویزات کا جائزہ لیں" : "Review my uploaded documents and suggest pathways",
+                        lang === "ur" ? "وائس فیڈ بیک اور مائیک فیچر کیسے کام کرتے ہیں؟" : "How do Voice Feedback & Voice Mic work?"
                       ]
                 ).map((prompt, pIdx) => (
                   <button
@@ -8410,8 +8683,9 @@ Would you like more details on university merit cut-offs, entry test strategies,
           <div className="max-w-6xl mx-auto px-4 py-8 md:py-10">
             <RoadmapTrackerView
               lang={lang}
-              roadmaps={allRoadmaps}
+              roadmaps={sortedRoadmaps}
               selectedRoadmapId={selectedRoadmapId}
+              recommendedReasons={recommendedRoadmapReasons}
               onSelectRoadmap={setSelectedRoadmapId}
               completedMilestones={completedMilestones}
               onToggleMilestone={(milestoneId) =>
@@ -9349,6 +9623,38 @@ Would you like more details on university merit cut-offs, entry test strategies,
                   </div>
                 </div>
 
+                {/* Voice Feedback Knowledge & Guide */}
+                <div className="p-4 rounded-xl bg-amber-50/75 border border-amber-200 space-y-2">
+                  <div className="flex items-center gap-1.5 font-extrabold text-amber-950 text-xs">
+                    <Sparkles className="w-4 h-4 text-amber-600" />
+                    <span>
+                      {lang === "ur"
+                        ? "وائس فیڈ بیک اور مائیک استعمال کرنے کا طریقہ"
+                        : "Voice Feedback Knowledge & Quick Guide"}
+                    </span>
+                  </div>
+                  <ul className="space-y-1.5 text-[11px] text-gray-700 leading-relaxed">
+                    <li>
+                      <strong className="text-gray-900">1. Speak Instead of Typing:</strong>{" "}
+                      {lang === "ur"
+                        ? "مائیک بٹن دبائیں، انگریزی، اردو یا رومن اردو میں بولیں، پھر لکھا ہوا سوال چیک کر کے 'منظور کریں اور بھیجیں' دبائیں۔"
+                        : "Tap the Mic button to speak in English, Urdu, or Roman Urdu. Review or edit the transcribed text, then click Approve & Send."}
+                    </li>
+                    <li>
+                      <strong className="text-gray-900">2. Listen Across Every Section:</strong>{" "}
+                      {lang === "ur"
+                        ? "وائس آؤٹ پٹ آن ہونے پر کونسلر خود بول کر جواب دیتا ہے۔ آپ کسی بھی پیغام، روڈ میپ، یا 3D بڈی پر کلک کر کے آواز سن سکتے ہیں۔"
+                        : "Turn Voice Output ON for instant spoken counselor replies, or tap Listen in Voice on any message, Roadmap Overview, or 3D Study Buddy."}
+                    </li>
+                    <li>
+                      <strong className="text-gray-900">3. Hands-Free Voice Commands:</strong>{" "}
+                      {lang === "ur"
+                        ? "بولتے وقت آپ 'open roadmaps'، 'export PDF' یا 'switch to Urdu' جیسی کمانڈز بھی کہہ سکتے ہیں۔"
+                        : "Say commands like \"open roadmaps\", \"open counselor\", \"export PDF\", \"clear chat\", or \"switch to Urdu\" anytime."}
+                    </li>
+                  </ul>
+                </div>
+
                 {/* Test Voice & Done */}
                 <div className="pt-2 flex items-center justify-between gap-3 border-t">
                   <button
@@ -9546,11 +9852,11 @@ Would you like more details on university merit cut-offs, entry test strategies,
       >
         <div className="max-w-6xl mx-auto px-4 flex flex-col md:flex-row items-center justify-between gap-4 text-xs">
           <div className="flex items-center gap-2.5">
-            <div className="bg-white rounded-md p-0.5 flex items-center justify-center shrink-0">
+            <div className="bg-white rounded-lg p-1 flex items-center justify-center shrink-0">
               <img
-                src="/assets/aistudio/download_284d6866.jfif"
+                src="/assets/aistudio/images_38f2a2ff.jfif"
                 alt="Careerly AI Logo"
-                className="h-6 w-auto object-contain rounded-xs"
+                className="h-8 w-8 object-contain rounded-md"
               />
             </div>
             <span className="font-bold text-sm">Careerly AI</span>

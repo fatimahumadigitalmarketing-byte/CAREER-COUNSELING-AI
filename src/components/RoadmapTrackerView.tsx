@@ -40,6 +40,7 @@ interface RoadmapTrackerViewProps {
   isSpeaking: boolean;
   speakingId: string | number | null;
   autoVoiceFeedback?: boolean;
+  recommendedReasons?: Record<string, string>;
 }
 
 export const RoadmapTrackerView: React.FC<RoadmapTrackerViewProps> = ({
@@ -59,6 +60,7 @@ export const RoadmapTrackerView: React.FC<RoadmapTrackerViewProps> = ({
   isSpeaking,
   speakingId,
   autoVoiceFeedback = true,
+  recommendedReasons = {},
 }) => {
   const [customFieldInput, setCustomFieldInput] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
@@ -296,6 +298,7 @@ export const RoadmapTrackerView: React.FC<RoadmapTrackerViewProps> = ({
           {roadmaps.map((rm) => {
             const stats = getRoadmapStats(rm);
             const isSelected = activeRoadmap?.id === rm.id;
+            const matchReason = recommendedReasons[rm.id];
             return (
               <div
                 key={rm.id}
@@ -303,14 +306,23 @@ export const RoadmapTrackerView: React.FC<RoadmapTrackerViewProps> = ({
                 className={`p-4 rounded-xl border-2 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 flex flex-col justify-between gap-3 ${
                   isSelected
                     ? "border-emerald-800 bg-emerald-50/70 shadow-sm"
+                    : matchReason
+                    ? "border-amber-300 bg-amber-50/25 hover:border-emerald-500 shadow-2xs"
                     : "border-gray-200 bg-white hover:border-emerald-400 hover:shadow-xs"
                 }`}
               >
                 <div className="space-y-1.5">
                   <div className="flex items-start justify-between gap-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
-                      {rm.category} {rm.isCustom ? "(Custom)" : ""}
-                    </span>
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
+                        {rm.category} {rm.isCustom ? "(Custom)" : ""}
+                      </span>
+                      {matchReason && (
+                        <span className="text-[10px] font-extrabold text-amber-800">
+                          Recommended: {matchReason}
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <span
                         className={`text-xs font-extrabold ${

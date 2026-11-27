@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Sparkles, Volume2, Square, X, Heart } from "lucide-react";
+import { ThreeMascotCanvas } from "./ThreeMascotCanvas";
 
 interface RoadmapCartoonBuddyProps {
   lang: "en" | "ur";
@@ -345,7 +346,6 @@ export const RoadmapBuddyCard: React.FC<RoadmapCartoonBuddyProps> = ({
   isSpeaking,
   speakingId,
 }) => {
-  const [tilt, setTilt] = useState({ rx: 0, ry: 0 });
   const isCelebrating = Boolean(celebratingMilestone);
   const allDone = totalCount > 0 && percent === 100;
 
@@ -370,61 +370,38 @@ export const RoadmapBuddyCard: React.FC<RoadmapCartoonBuddyProps> = ({
   const voiceTargetId = "roadmap-mascot-cheer";
   const isMascotSpeaking = Boolean(isSpeaking && speakingId === voiceTargetId);
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = (e.clientX - rect.left) / rect.width - 0.5;
-    const y = (e.clientY - rect.top) / rect.height - 0.5;
-    setTilt({
-      rx: Math.round(-y * 16),
-      ry: Math.round(x * 18),
-    });
-  };
-
-  const handleMouseLeave = () => {
-    setTilt({ rx: 0, ry: 0 });
-  };
-
   return (
     <div
-      onMouseMove={handleMouseMove}
-      onMouseLeave={handleMouseLeave}
-      className={`rounded-2xl border-2 p-5 md:p-6 flex flex-col md:flex-row items-center gap-6 transition-all duration-300 ${
+      className={`rounded-2xl border-2 p-5 md:p-7 flex flex-col md:flex-row items-center gap-6 md:gap-8 transition-all duration-300 ${
         isCelebrating
           ? "bg-gradient-to-br from-emerald-50 via-white to-amber-50 border-emerald-500 shadow-lg"
-          : "bg-gradient-to-br from-emerald-50/70 via-white to-emerald-50/30 border-emerald-200 shadow-sm"
+          : "bg-gradient-to-br from-emerald-50/75 via-white to-amber-50/35 border-emerald-200 shadow-sm"
       }`}
     >
-      {/* Interactive Big 3D Mascot Stage */}
+      {/* Interactive Big 3D Three.js Mascot Stage */}
       <button
         type="button"
         onClick={() => {
           if (onTriggerPepTalk) onTriggerPepTalk();
           if (speakText) speakText(activeText, voiceTargetId, lang);
         }}
-        title={lang === "ur" ? "حوصلہ افزائی سننے کے لیے کلک کریں" : "Tap Hooty for a 3D cheer & voice pep talk!"}
-        className="relative shrink-0 w-44 h-44 md:w-48 md:h-48 rounded-2xl bg-gradient-to-b from-emerald-100/80 via-white to-amber-50/70 border border-emerald-200/80 flex items-center justify-center cursor-pointer group focus:outline-none focus:ring-2 focus:ring-emerald-600"
+        title={lang === "ur" ? "حوصلہ افزائی سننے کے لیے کلک کریں" : "Move cursor or tap Hooty for a 3D cheer & voice pep talk!"}
+        className="relative shrink-0 w-56 h-56 md:w-64 md:h-64 rounded-2xl bg-gradient-to-b from-emerald-100/75 via-white to-amber-50/75 border border-emerald-200/90 flex items-center justify-center cursor-pointer group focus:outline-none focus:ring-2 focus:ring-emerald-600 overflow-hidden"
         style={{
-          perspective: "700px",
-          boxShadow: "inset 0 2px 10px rgba(255,255,255,0.9), 0 10px 24px -10px rgba(12,63,41,0.22)",
+          boxShadow: "inset 0 2px 12px rgba(255,255,255,0.9), 0 12px 28px -12px rgba(12,63,41,0.24)",
         }}
       >
-        <div
-          className="transition-transform duration-200 ease-out group-hover:scale-105"
-          style={{
-            transform: `rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
-            transformStyle: "preserve-3d",
-          }}
-        >
-          <CartoonOwlMascotSvg
-            key={celebrationKey}
-            celebrating={isCelebrating}
-            allDone={allDone}
-            size={168}
-            uid="card-3d"
-          />
-        </div>
-        <span className="absolute bottom-2 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-emerald-900/90 text-[10px] font-bold text-yellow-300 whitespace-nowrap shadow-xs">
-          {lang === "ur" ? "ٹیپ کریں اور سنیں" : "Tap me for cheer"}
+        <ThreeMascotCanvas
+          celebrating={isCelebrating}
+          allDone={allDone}
+          isSpeaking={isMascotSpeaking}
+          celebrationKey={celebrationKey}
+          className="w-full h-full"
+          fallbackSize={204}
+          uid="card-3d"
+        />
+        <span className="absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3 py-0.5 rounded-full bg-emerald-950/90 text-[10px] font-bold text-yellow-300 whitespace-nowrap shadow-xs pointer-events-none">
+          {lang === "ur" ? "ٹیپ کریں اور سنیں" : "Interactive 3D · Tap for cheer"}
         </span>
       </button>
 
@@ -592,13 +569,16 @@ export const MotivationMascotBanner: React.FC<{
         <button
           type="button"
           onClick={handlePepTalk}
-          className="shrink-0 cursor-pointer hover:scale-105 transition-transform focus:outline-none"
-          title={lang === "ur" ? "حوصلہ افزائی سننے کے لیے کلک کریں" : "Tap mascot for voice motivation"}
+          className="shrink-0 w-32 h-32 md:w-36 md:h-36 rounded-2xl bg-gradient-to-b from-emerald-100/70 via-white to-amber-50/70 border border-emerald-200/80 cursor-pointer hover:scale-[1.03] transition-transform focus:outline-none overflow-hidden"
+          title={lang === "ur" ? "حوصلہ افزائی سننے کے لیے کلک کریں" : "Tap 3D mascot for voice motivation"}
         >
-          <CartoonOwlMascotSvg
+          <ThreeMascotCanvas
             celebrating={activeSpeak}
             allDone={hasProfile}
-            size={104}
+            isSpeaking={activeSpeak}
+            celebrationKey={cheerIdx}
+            className="w-full h-full"
+            fallbackSize={118}
             uid="home-3d"
           />
         </button>
